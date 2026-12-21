@@ -5,7 +5,6 @@ from datetime import datetime
 from datetime import timedelta
 from typing import Any
 
-import bcrypt
 from jose import JWTError
 from jose import jwt
 from pydantic import BaseModel
@@ -31,16 +30,6 @@ class TokenPair(BaseModel):
     token_type: str = "Bearer"
     expires_in: int
     refresh_token: str | None = None
-
-
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    """Verify a password against its hash."""
-    return bcrypt.checkpw(plain_password.encode(), hashed_password.encode())
-
-
-def get_password_hash(password: str) -> str:
-    """Hash a password."""
-    return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
 
 
 def create_access_token(
@@ -79,14 +68,16 @@ def create_refresh_token(
     return jwt.encode(to_encode, settings.secret_key, algorithm=settings.algorithm)
 
 
-def decode_token(token: str) -> TokenData | None:
-    """Decode and validate a JWT token."""
+def decode_token(token: str, expected_type: str = "access") -> TokenData | None:
+    """Decode and validate a JWT token of the given type (access or refresh)."""
     try:
         payload = jwt.decode(
             token,
             settings.secret_key,
             algorithms=[settings.algorithm],
         )
+        if payload.get("type") != expected_type:
+            return None
         sub = payload.get("sub")
         if sub is None:
             return None

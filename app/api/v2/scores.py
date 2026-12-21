@@ -17,6 +17,7 @@ from sqlalchemy.orm import selectinload
 
 from app.api.deps import ActiveUser
 from app.api.deps import DbSession
+from app.core.config import get_settings
 from app.api.hubs.spectator import send_user_score_processed
 from app.api.v2.schemas import BeatmapCompact
 from app.api.v2.schemas import ModResponse
@@ -232,6 +233,12 @@ async def submit_score(
     score_data: ScoreSubmissionRequest,
 ) -> ScoreResponse:
     """Submit a score using a score token."""
+    if not get_settings().scores_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Scores are disabled",
+        )
+
     # Verify token (check score_id is None to see if unused - official doesn't use is_used flag)
     result = await db.execute(
         select(ScoreToken).where(

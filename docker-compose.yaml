@@ -4,19 +4,24 @@ services:
     container_name: tsg-lazer-mysql
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: rootpass123
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
       MYSQL_DATABASE: tsg_lazer
       MYSQL_USER: tsg_lazer
-      MYSQL_PASSWORD: tsg_lazer_pass
+      MYSQL_PASSWORD: ${DB_PASS:?set DB_PASS in .env}
     volumes:
-      - tsg-lazer-mysql-data:/var/lib/mysql
-    ports:
-      - "127.0.0.1:3309:3306"
+      - ./mysql-data:/var/lib/mysql
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-ptsg_lazer_pass"]
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysqladmin ping -h 127.0.0.1 -u $$MYSQL_USER --silent"]
       interval: 5s
       timeout: 5s
-      retries: 10
+      retries: 30
+
+  # its own redis, so the public lazer api has no access to the one bancho uses
+  tsg-lazer-redis:
+    image: redis:8.2.2
+    container_name: tsg-lazer-redis
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
 
   tsg-lazer:
     build: .
@@ -25,13 +30,26 @@ services:
     ports:
       - "127.0.0.1:8001:8001"
     env_file: .env
+    environment:
+      DATABASE_URL: mysql+asyncmy://tsg_lazer:${DB_PASS}@tsg-lazer-mysql:3306/tsg_lazer
+      REDIS_URL: redis://tsg-lazer-redis:6379/0
     depends_on:
       tsg-lazer-mysql:
         condition: service_healthy
+      tsg-lazer-redis:
+        condition: service_started
+    networks:
+      - default
+      - lazer-gateway
     volumes:
       - ./data:/app/data
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
 
-volumes:
-  tsg-lazer-mysql-data:
+networks:
+  # shared only with the bancho container: docker network create lazer-gateway
+  lazer-gateway:
+    external: true

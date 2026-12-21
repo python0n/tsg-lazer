@@ -10,6 +10,7 @@ from fastapi import WebSocket
 from fastapi import WebSocketDisconnect
 
 from app.api.deps import CurrentUser
+from app.api.hubs.base import authenticate
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -47,6 +48,10 @@ async def notifications_websocket(websocket: WebSocket) -> None:
     - Messages are JSON objects with: event, data, error
     - No handshake required, just send/receive JSON
     """
+    if await authenticate(websocket) is None:
+        await websocket.close(code=1008)
+        return
+
     await websocket.accept()
     logger.info("Notifications WebSocket connected")
 

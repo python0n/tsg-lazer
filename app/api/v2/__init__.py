@@ -2,9 +2,7 @@
 
 from fastapi import APIRouter
 
-from app.api.v2 import admin
 from app.api.v2 import beatmaps
-from app.api.v2 import password_reset
 from app.api.v2 import blocks
 from app.api.v2 import chat
 from app.api.v2 import friends
@@ -12,7 +10,6 @@ from app.api.v2 import me
 from app.api.v2 import notifications
 from app.api.v2 import oauth
 from app.api.v2 import rankings
-from app.api.v2 import register
 from app.api.v2 import rooms
 from app.api.v2 import scores
 from app.api.v2 import server
@@ -22,11 +19,10 @@ from app.api.v2 import users
 router = APIRouter(prefix="/api/v2")
 
 router.include_router(oauth.router, tags=["OAuth"])
-router.include_router(register.router, tags=["Registration"])
+# registration, password changes and the admin panel live on the website (Shiina),
+# admin.py / password_reset.py / register.py are intentionally not mounted
 router.include_router(me.router, tags=["Me"])
 router.include_router(users.router, tags=["Users"])
-router.include_router(admin.router, tags=["Admin"])
-router.include_router(password_reset.router)
 router.include_router(beatmaps.router, tags=["Beatmaps"])
 router.include_router(scores.router, tags=["Scores"])
 router.include_router(rankings.router, tags=["Rankings"])

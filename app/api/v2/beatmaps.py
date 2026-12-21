@@ -14,6 +14,8 @@ from sqlalchemy.orm import selectinload
 
 from app.api.deps import ActiveUser
 from app.api.deps import DbSession
+from fastapi.responses import JSONResponse
+from app.core.config import get_settings
 from app.api.v2.schemas import BeatmapCompact
 from app.api.v2.schemas import BeatmapResponse
 from app.api.v2.schemas import BeatmapsetCompact
@@ -426,6 +428,12 @@ async def create_score_token(
     Fetches beatmap from mirror if not in local database.
     Validates beatmap_hash but doesn't store it (matches official behavior).
     """
+    if not get_settings().scores_enabled:
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"error": "TSG does not save scores from lazer yet"},
+        )
+
     service = BeatmapService(db)
 
     try:

@@ -1,7 +1,6 @@
 """Current user (/me) endpoints."""
 
 import io
-import re
 import time
 from pathlib import Path as FsPath
 
@@ -23,8 +22,6 @@ from app.api.v2.schemas import UserResponse
 from app.api.v2.schemas import UserStatisticsResponse
 from app.core import privileges
 from app.core.config import settings
-from app.core.security import get_password_hash
-from app.core.security import verify_password
 from app.models.user import GameMode
 from app.models.user import User
 
@@ -174,26 +171,7 @@ async def get_current_user_mode(user: CurrentUser, mode: str) -> UserResponse:
 # row with a cache-busting ?v= so clients pick up changes immediately.
 # ---------------------------------------------------------------------------
 
-# osu-web style: 2-15 chars, letters/digits/_/[/]/-/space, no leading/trailing space.
-_USERNAME_RE = re.compile(r"^(?! )[\w\[\] -]{2,15}(?<! )$")
-
-# ISO 3166-1 alpha-2 country codes (uppercase) for flag validation.
-_ISO_COUNTRIES = frozenset(
-    """AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD BE BF BG BH BI
-    BJ BL BM BN BO BQ BR BS BT BV BW BY BZ CA CC CD CF CG CH CI CK CL CM CN CO
-    CR CU CV CW CX CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ET FI FJ FK FM FO
-    FR GA GB GD GE GF GG GH GI GL GM GN GP GQ GR GS GT GU GW GY HK HM HN HR HT
-    HU ID IE IL IM IN IO IQ IR IS IT JE JM JO JP KE KG KH KI KM KN KP KR KW KY
-    KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MH MK ML MM MN MO MP
-    MQ MR MS MT MU MV MW MX MY MZ NA NC NE NF NG NI NL NO NP NR NU NZ OM PA PE
-    PF PG PH PK PL PM PN PR PS PT PW PY QA RE RO RS RU RW SA SB SC SD SE SG SH
-    SI SJ SK SL SM SN SO SR SS ST SV SX SY SZ TC TD TF TG TH TJ TK TL TM TN TO
-    TR TT TV TW TZ UA UG UM US UY UZ VA VC VE VG VI VN VU WF WS XK YE YT ZA ZM
-    ZW""".split()
-)
-
 # content-type -> stored extension. JPEG is re-encoded to PNG.
-_AVATAR_TYPES = {"image/png": "png", "image/jpeg": "png", "image/gif": "gif"}
 _COVER_TYPES = {"image/png": "png", "image/jpeg": "png"}
 
 
@@ -269,28 +247,6 @@ async def _store_image(
     return f"{user_id}.{ext}"
 
 
-@router.post("/me/avatar", response_model=UserResponse)
-async def upload_avatar(
-    user: CurrentUser,
-    db: DbSession,
-    avatar: UploadFile = File(...),
-) -> UserResponse:
-    """Upload/replace the current user's avatar (PNG/JPEG/GIF, square-ish)."""
-    filename = await _store_image(
-        avatar,
-        directory_path=settings.avatars_path,
-        user_id=user.id,
-        allowed=_AVATAR_TYPES,
-        max_mb=settings.avatar_max_mb,
-        fit=(500, 500),
-        square=True,
-    )
-    user.avatar_url = _public_url("avatars", filename)
-    await db.commit()
-    await db.refresh(user)
-    return await get_current_user(user)
-
-
 @router.post("/me/cover", response_model=UserResponse)
 async def upload_cover(
     user: CurrentUser,
@@ -310,112 +266,6 @@ async def upload_cover(
     await db.commit()
     await db.refresh(user)
     return await get_current_user(user)
-
-
-class ProfileUpdate(BaseModel):
-    """Editable profile fields. All optional; only provided ones change."""
-
-    username: str | None = None
-    country: str | None = None  # ISO 3166-1 alpha-2
-
-
-@router.patch("/me", response_model=UserResponse)
-async def update_profile(
-    user: CurrentUser,
-    db: DbSession,
-    payload: ProfileUpdate,
-) -> UserResponse:
-    """Update the current user's username and/or country flag."""
-    changed = False
-
-    if payload.username is not None:
-        name = payload.username.strip()
-        if not _USERNAME_RE.match(name):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Invalid username (2-15 chars: letters, digits, _ [ ] - space)",
-            )
-        if name.lower() != user.username.lower():
-            taken = (
-                await db.execute(
-                    select(User.id).where(
-                        func.lower(User.username) == name.lower(),
-                        User.id != user.id,
-                    ),
-                )
-            ).first()
-            if taken:
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="Username already taken",
-                )
-        user.username = name
-        changed = True
-
-    if payload.country is not None:
-        cc = payload.country.strip().upper()
-        if cc not in _ISO_COUNTRIES:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Invalid country code",
-            )
-        user.country_acronym = cc
-        changed = True
-
-    if changed:
-        await db.commit()
-        await db.refresh(user)
-
-    return await get_current_user(user)
-
-
-class PasswordChange(BaseModel):
-    """Self-service password change (requires the current password)."""
-
-    current_password: str
-    new_password: str
-
-
-@router.post("/me/password")
-async def change_password(
-    user: CurrentUser,
-    db: DbSession,
-    payload: PasswordChange,
-) -> dict:
-    """Change the logged-in user's password.
-
-    Returns 422 (NOT 401/403) on a wrong current password, so the BFF's auth
-    wrapper doesn't mistake it for an expired token and trigger a refresh/logout.
-    """
-    if not verify_password(payload.current_password, user.password_hash):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Current password is incorrect",
-        )
-    if len(payload.new_password) < 8:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="New password must be at least 8 characters",
-        )
-    if verify_password(payload.new_password, user.password_hash):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="New password must differ from the current one",
-        )
-    user.password_hash = get_password_hash(payload.new_password)
-    # Invalidate every previously issued token (other sessions, the game client),
-    # then hand back a fresh pair so the CURRENT session survives seamlessly.
-    user.token_version += 1
-    await db.commit()
-
-    from app.core.security import create_token_pair
-
-    pair = create_token_pair(user.id, ["*"], user.token_version)
-    return {
-        "access_token": pair.access_token,
-        "refresh_token": pair.refresh_token,
-        "expires_in": pair.expires_in,
-    }
 
 
 # ---------------------------------------------------------------------------

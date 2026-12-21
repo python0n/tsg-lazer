@@ -15,12 +15,13 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.database import Base
 from app.core.database import get_db
 from app.main import app
+from app.services import bancho
 
 # Test database URL
 TEST_DATABASE_URL = "sqlite+aiosqlite:///./test.db"
 
 # Create test engine
-test_engine = create_async_engine(TEST_DATABASE_URL, echo=True)
+test_engine = create_async_engine(TEST_DATABASE_URL, echo=False)
 test_session_maker = async_sessionmaker(
     test_engine,
     class_=AsyncSession,
@@ -65,3 +66,39 @@ async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
         yield client
 
     app.dependency_overrides.clear()
+
+
+ACCOUNT = bancho.BanchoAccount(
+    id=3, name="Player One", priv=3, country="pl", silence_end=0, key_version=111,
+)
+
+
+class FakeBancho:
+    """Stands in for bancho: one account, password "secret"."""
+
+    def __init__(self) -> None:
+        self.account: bancho.BanchoAccount | None = ACCOUNT
+        self.down = False
+
+    async def post(self, path: str, payload: dict) -> bancho.BanchoAccount | None:
+        import hashlib
+
+        if self.down:
+            raise bancho.BanchoUnavailable
+        if path == "/v1/lazer/login" and (
+            payload["username"] != "Player One"
+            or payload["password_md5"] != hashlib.md5(b"secret").hexdigest()
+        ):
+            return None
+        return self.account
+
+
+@pytest.fixture
+def fake_bancho(monkeypatch: pytest.MonkeyPatch) -> FakeBancho:
+    from app.core import ratelimit
+
+    fake = FakeBancho()
+    bancho._cache.clear()
+    ratelimit._hits.clear()
+    monkeypatch.setattr(bancho, "_post", fake.post)
+    return fake

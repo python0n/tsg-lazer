@@ -17,9 +17,10 @@ from fastapi import WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
 from app.api.hubs.base import SignalRConnection
-from app.api.hubs.base import create_negotiate_response
+from app.api.hubs.base import authenticate
 from app.api.hubs.base import generate_connection_id
 from app.api.hubs.base import handle_handshake
+from app.api.hubs.base import negotiate
 from app.api.hubs.base import run_message_loop
 from app.api.hubs.base import send_invocation
 from app.protocol.models import FrameDataBundle
@@ -48,7 +49,7 @@ user_connections: dict[int, str] = {}  # user_id -> connection_id
 @router.post("/spectator/negotiate")
 async def spectator_negotiate(request: Request) -> JSONResponse:
     """SignalR negotiate endpoint for spectator hub."""
-    return JSONResponse(create_negotiate_response())
+    return await negotiate(request)
 
 
 async def _broadcast_to_watchers(target_user_id: int, target: str, arguments: list) -> None:
@@ -105,8 +106,13 @@ async def spectator_websocket(websocket: WebSocket) -> None:
     - Playing users (survives brief disconnects)
     - Watch relationships (can be restored on reconnect)
     """
+    account = await authenticate(websocket)
+    if account is None:
+        await websocket.close(code=1008)
+        return
+
     await websocket.accept()
-    connection_id = websocket.query_params.get("id", generate_connection_id())
+    connection_id = generate_connection_id()
     logger.info(f"Spectator hub connected: {connection_id}")
 
     hub_state = await get_hub_state_service()
@@ -115,7 +121,7 @@ async def spectator_websocket(websocket: WebSocket) -> None:
     conn = SpectatorConnection(
         connection_id=connection_id,
         websocket=websocket,
-        user_id=2,  # TODO: Get from auth token
+        user_id=account.id,
     )
     connections[connection_id] = conn
     user_connections[conn.user_id] = connection_id
@@ -203,7 +209,7 @@ async def spectator_websocket(websocket: WebSocket) -> None:
                     logger.info(f"Sent playing state: user {target_user_id} is playing")
 
                 # Notify target user
-                watcher = SpectatorUser(online_id=conn.user_id, username=f"User {conn.user_id}")
+                watcher = SpectatorUser(online_id=conn.user_id, username=account.name)
                 await _send_to_user(
                     target_user_id,
                     "UserStartedWatching",
@@ -237,9 +243,9 @@ async def spectator_websocket(websocket: WebSocket) -> None:
                     [conn.user_id, current_state.to_msgpack()],
                 )
 
-        await hub_state.clear_user_watches(conn.user_id)
-
-        # Remove from in-memory tracking
-        user_connections.pop(conn.user_id, None)
+        # The client may already be back on a newer connection; leave that one alone.
+        if user_connections.get(conn.user_id) == connection_id:
+            await hub_state.clear_user_watches(conn.user_id)
+            user_connections.pop(conn.user_id, None)
         connections.pop(connection_id, None)
         logger.info(f"Spectator hub closed: {connection_id}")

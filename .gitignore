@@ -71,3 +71,6 @@ Thumbs.db
 
 # Lockfiles
 uv.lock
+
+# Container data
+mysql-data/

@@ -22,6 +22,7 @@ from app.api.v2.notifications import notifications_websocket
 from app.core.config import get_settings
 from app.core.database import close_db
 from app.core.database import init_db
+from app.services import bancho
 from app.services.hub_state import close_hub_state_service
 from app.services.hub_state import get_hub_state_service
 
@@ -54,6 +55,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Shutting down py-lazer-server...")
     await close_hub_state_service()
     logger.info("Redis hub state service closed")
+    await bancho.close()
     await close_db()
     logger.info("Database connections closed")
 

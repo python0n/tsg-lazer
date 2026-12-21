@@ -1,26 +1,24 @@
-"""OAuth2 authentication endpoints."""
+"""OAuth2 authentication endpoints. bancho decides who may log in."""
 
-from datetime import UTC
-from datetime import datetime
-from datetime import timedelta
+import secrets
 
 from fastapi import APIRouter
 from fastapi import Form
 from fastapi import Request
-from fastapi import HTTPException
 from fastapi import status
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
-from sqlalchemy import select
 
 from app.api.deps import DbSession
+from app.core.config import get_settings
 from app.core.ratelimit import allow
 from app.core.ratelimit import client_ip
 from app.core.security import create_token_pair
 from app.core.security import decode_token
-from app.core.security import verify_password
-from app.models.user import User
+from app.services import bancho
 
 router = APIRouter()
+settings = get_settings()
 
 
 class TokenResponse(BaseModel):
@@ -30,6 +28,31 @@ class TokenResponse(BaseModel):
     token_type: str = "Bearer"
     expires_in: int
     refresh_token: str | None = None
+
+
+def _error(status_code: int, error: str, hint: str) -> JSONResponse:
+    """The lazer client shows `hint` to the player."""
+    return JSONResponse(
+        status_code=status_code,
+        content={"error": error, "hint": hint, "message": hint},
+    )
+
+
+def _known_client(client_id: str | None, client_secret: str | None) -> bool:
+    return secrets.compare_digest(
+        (client_id or "").encode(), settings.oauth_client_id.encode(),
+    ) and secrets.compare_digest(
+        (client_secret or "").encode(), settings.oauth_client_secret.encode(),
+    )
+
+
+def _tokens(account: bancho.BanchoAccount) -> TokenResponse:
+    pair = create_token_pair(account.id, ["*"], account.key_version)
+    return TokenResponse(
+        access_token=pair.access_token,
+        expires_in=pair.expires_in,
+        refresh_token=pair.refresh_token,
+    )
 
 
 @router.post("/oauth/token", response_model=TokenResponse)
@@ -42,145 +65,66 @@ async def get_token(
     refresh_token: str | None = Form(None),
     client_id: str | None = Form(None),
     client_secret: str | None = Form(None),
-    scope: str = Form("*"),
-) -> TokenResponse:
-    """
-    OAuth2 token endpoint.
+) -> TokenResponse | JSONResponse:
+    """Password and refresh_token grants, same nick and password as in stable."""
+    if not _known_client(client_id, client_secret):
+        return _error(status.HTTP_401_UNAUTHORIZED, "invalid_client", "Unknown client.")
 
-    Supports:
-    - password grant (username + password)
-    - refresh_token grant
-    - client_credentials grant
-    """
-    if grant_type == "password":
-        # Brute-force protection: 10 attempts / 5 min per IP.
-        if not allow(f"oauth:{client_ip(request)}", limit=10, window=300):
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Too many login attempts, try again later",
+    try:
+        if grant_type == "password":
+            if not username or not password:
+                return _error(
+                    status.HTTP_400_BAD_REQUEST,
+                    "invalid_request",
+                    "Enter your nick and password.",
+                )
+
+            ip = client_ip(request)
+            # bancho has its own limits on wrong passwords, this one stops floods.
+            if not allow(f"oauth:{ip}", limit=20, window=300):
+                return _error(
+                    status.HTTP_429_TOO_MANY_REQUESTS,
+                    "too_many_requests",
+                    "Too many login attempts, try again in a few minutes.",
+                )
+
+            account = await bancho.login(username, password, ip)
+            if account is None:
+                return _error(
+                    status.HTTP_401_UNAUTHORIZED,
+                    "invalid_grant",
+                    "Wrong nick or password. Use the same ones as in osu!stable.",
+                )
+        elif grant_type == "refresh_token":
+            data = decode_token(refresh_token or "", expected_type="refresh")
+            account = await bancho.get_account(data.user_id) if data else None
+            if data is None or account is None or data.token_version != account.key_version:
+                return _error(
+                    status.HTTP_401_UNAUTHORIZED, "invalid_grant", "Please log in again.",
+                )
+        else:
+            return _error(
+                status.HTTP_400_BAD_REQUEST,
+                "unsupported_grant_type",
+                "This login method is not supported.",
             )
-        if not username or not password:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Username and password required for password grant",
-            )
-
-        # Find user by username or email
-        result = await db.execute(
-            select(User).where(
-                (User.username == username) | (User.email == username),
-            ),
-        )
-        user = result.scalar_one_or_none()
-
-        if user is not None and user.is_bot:
-            # Bot accounts (like bancho.py's BanchoBot) can never log in.
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Bot accounts cannot log in",
-            )
-
-        if not user or not verify_password(password, user.password_hash):
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid username or password",
-            )
-
-        if user.is_restricted:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Account is restricted",
-            )
-
-        # Parse scopes
-        scopes = scope.split() if scope else ["*"]
-
-        # Create token pair
-        token_pair = create_token_pair(user.id, scopes, user.token_version)
-
-        # Update last visit
-        user.last_visit = datetime.now(UTC)
-        await db.commit()
-
-        return TokenResponse(
-            access_token=token_pair.access_token,
-            expires_in=token_pair.expires_in,
-            refresh_token=token_pair.refresh_token,
+    except bancho.BanchoUnavailable:
+        return _error(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "temporarily_unavailable",
+            "The account server is not responding, try again later.",
         )
 
-    elif grant_type == "refresh_token":
-        if not refresh_token:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Refresh token required",
-            )
-
-        token_data = decode_token(refresh_token)
-        if token_data is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid refresh token",
-            )
-
-        # Verify user still exists and is active
-        result = await db.execute(select(User).where(User.id == token_data.user_id))
-        user = result.scalar_one_or_none()
-
-        if not user or user.is_restricted or user.is_bot:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="User not found or restricted",
-            )
-
-        # Refresh token from before a password change/reset -> reject.
-        if token_data.token_version != user.token_version:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid refresh token",
-            )
-
-        # Create new token pair
-        token_pair = create_token_pair(user.id, token_data.scopes, user.token_version)
-
-        return TokenResponse(
-            access_token=token_pair.access_token,
-            expires_in=token_pair.expires_in,
-            refresh_token=token_pair.refresh_token,
+    if account.is_restricted:
+        return _error(
+            status.HTTP_403_FORBIDDEN, "access_denied", "This account is restricted.",
         )
 
-    elif grant_type == "client_credentials":
-        # Client credentials flow - used for service-to-service
-        # For now, return a limited token
-        if not client_id or not client_secret:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Client credentials required",
-            )
-
-        # TODO: Validate client credentials against oauth_clients table
-        # For now, return a token with limited scopes
-        from app.core.security import create_access_token
-
-        access_token = create_access_token(
-            data={"sub": 0, "scopes": ["public"]},
-            expires_delta=timedelta(hours=1),
-        )
-
-        return TokenResponse(
-            access_token=access_token,
-            expires_in=3600,
-            refresh_token=None,
-        )
-
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported grant type: {grant_type}",
-        )
+    await bancho.sync_user(db, account)
+    return _tokens(account)
 
 
 @router.post("/oauth/tokens/current", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/oauth/tokens/current", status_code=status.HTTP_204_NO_CONTENT)
 async def revoke_current_token() -> None:
-    """Revoke the current access token."""
-    # TODO: Implement token revocation
-    pass
+    """Logging out only drops the token on the client side."""

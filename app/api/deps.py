@@ -8,12 +8,12 @@ from fastapi import HTTPException
 from fastapi import Request
 from fastapi import status
 from fastapi.security import OAuth2PasswordBearer
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import decode_token
 from app.models.user import User
+from app.services import bancho
 
 if TYPE_CHECKING:
     from app.hubs.spectator import SpectatorHub
@@ -21,11 +21,8 @@ if TYPE_CHECKING:
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/oauth/token", auto_error=False)
 
 
-async def get_current_user(
-    db: Annotated[AsyncSession, Depends(get_db)],
-    token: Annotated[str | None, Depends(oauth2_scheme)],
-) -> User | None:
-    """Get the current authenticated user (optional)."""
+async def account_from_token(token: str | None) -> bancho.BanchoAccount | None:
+    """The bancho account an access token belongs to, None if it may not be used."""
     if not token:
         return None
 
@@ -33,17 +30,33 @@ async def get_current_user(
     if token_data is None:
         return None
 
-    result = await db.execute(select(User).where(User.id == token_data.user_id))
-    user = result.scalar_one_or_none()
-
-    if user is None or user.is_restricted:
+    account = await bancho.get_account(token_data.user_id)
+    if account is None or account.is_restricted:
         return None
 
-    # Token issued before the last password change/reset -> invalid.
-    if token_data.token_version != user.token_version:
+    # Token issued before the last password change -> invalid.
+    if token_data.token_version != account.key_version:
         return None
 
-    return user
+    return account
+
+
+async def get_current_user(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    token: Annotated[str | None, Depends(oauth2_scheme)],
+) -> User | None:
+    """Get the current authenticated user (optional)."""
+    try:
+        account = await account_from_token(token)
+    except bancho.BanchoUnavailable:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Account server is unavailable",
+        )
+    if account is None:
+        return None
+
+    return await bancho.sync_user(db, account)
 
 
 async def get_current_user_required(

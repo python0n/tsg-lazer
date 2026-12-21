@@ -40,6 +40,15 @@ class Settings(BaseSettings):
     oauth_client_id: str = "5"
     oauth_client_secret: str = "change-me"
 
+    # bancho: owner of all accounts (and, later, scores)
+    bancho_url: str = "http://bancho:10000"
+    bancho_api_host: str = "api.example.com"
+    bancho_lazer_key: str = ""  # the same value as LAZER_API_KEY in bancho
+    avatar_base_url: str = "https://a.example.com"
+
+    # Scores stay off until they are saved by bancho together with a replay
+    scores_enabled: bool = False
+
     # External URLs
     api_base_url: str = "https://taksiegra.ovh"
     website_url: str = "https://taksiegra.ovh"

@@ -16,9 +16,10 @@ from fastapi import WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
 from app.api.hubs.base import SignalRConnection
-from app.api.hubs.base import create_negotiate_response
+from app.api.hubs.base import authenticate
 from app.api.hubs.base import generate_connection_id
 from app.api.hubs.base import handle_handshake
+from app.api.hubs.base import negotiate
 from app.api.hubs.base import run_message_loop
 from app.api.hubs.base import send_completion
 from app.api.hubs.base import send_invocation
@@ -50,7 +51,7 @@ user_connections: dict[int, str] = {}  # user_id -> connection_id
 @router.post("/metadata/negotiate")
 async def metadata_negotiate(request: Request) -> JSONResponse:
     """SignalR negotiate endpoint for metadata hub."""
-    return JSONResponse(create_negotiate_response())
+    return await negotiate(request)
 
 
 async def _broadcast_presence_update(
@@ -125,20 +126,6 @@ async def broadcast_beatmap_updates(beatmap_set_ids: list[int], queue_id: int = 
     return notified
 
 
-@router.post("/metadata/trigger-refresh")
-async def trigger_metadata_refresh(beatmap_set_ids: list[int]) -> dict:
-    """Trigger metadata refresh for specified beatmapsets on all connected clients.
-
-    This is a debug/admin endpoint to force clients to re-fetch beatmap metadata.
-    """
-    notified = await broadcast_beatmap_updates(beatmap_set_ids)
-    return {
-        "success": True,
-        "beatmap_set_ids": beatmap_set_ids,
-        "clients_notified": notified,
-    }
-
-
 def get_online_count() -> int:
     """Get the number of unique online users."""
     user_ids = {conn.user_id for conn in connections.values() if conn.user_id}
@@ -153,8 +140,13 @@ async def metadata_websocket(websocket: WebSocket) -> None:
     - User presence (activity + status) - survives brief disconnects
     - Presence watcher subscriptions
     """
+    account = await authenticate(websocket)
+    if account is None:
+        await websocket.close(code=1008)
+        return
+
     await websocket.accept()
-    connection_id = websocket.query_params.get("id", generate_connection_id())
+    connection_id = generate_connection_id()
     logger.info(f"Metadata hub connected: {connection_id}")
 
     hub_state = await get_hub_state_service()
@@ -163,7 +155,7 @@ async def metadata_websocket(websocket: WebSocket) -> None:
     conn = MetadataConnection(
         connection_id=connection_id,
         websocket=websocket,
-        user_id=2,  # TODO: Get from auth token
+        user_id=account.id,
         status=UserStatus.ONLINE,
     )
     connections[connection_id] = conn
@@ -248,14 +240,11 @@ async def metadata_websocket(websocket: WebSocket) -> None:
     except Exception as e:
         logger.exception(f"Metadata hub error: {e}")
     finally:
-        # Cleanup Redis state
-        await hub_state.remove_presence(conn.user_id)
-        await hub_state.remove_presence_watcher(conn.user_id)
-
-        # Broadcast that user is offline
-        await _broadcast_presence_update(conn.user_id, None, None)
-
-        # Remove from in-memory tracking
-        user_connections.pop(conn.user_id, None)
+        # The client may already be back on a newer connection; leave that one alone.
+        if user_connections.get(conn.user_id) == connection_id:
+            user_connections.pop(conn.user_id, None)
+            await hub_state.remove_presence(conn.user_id)
+            await hub_state.remove_presence_watcher(conn.user_id)
+            await _broadcast_presence_update(conn.user_id, None, None)
         connections.pop(connection_id, None)
         logger.info(f"Metadata hub closed: {connection_id}")

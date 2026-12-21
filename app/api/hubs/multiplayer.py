@@ -17,9 +17,10 @@ from fastapi import WebSocket
 from fastapi import WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
-from app.api.hubs.base import create_negotiate_response
+from app.api.hubs.base import authenticate
 from app.api.hubs.base import generate_connection_id
 from app.api.hubs.base import handle_handshake
+from app.api.hubs.base import negotiate
 from app.api.hubs.base import run_message_loop
 
 logger = logging.getLogger(__name__)
@@ -29,7 +30,7 @@ router = APIRouter()
 @router.post("/multiplayer/negotiate")
 async def multiplayer_negotiate(request: Request) -> JSONResponse:
     """SignalR negotiate endpoint for multiplayer hub."""
-    return JSONResponse(create_negotiate_response())
+    return await negotiate(request)
 
 
 @router.websocket("/multiplayer")
@@ -39,8 +40,13 @@ async def multiplayer_websocket(websocket: WebSocket) -> None:
     Currently provides basic SignalR protocol handling.
     Room management logic can be added as needed.
     """
+    account = await authenticate(websocket)
+    if account is None:
+        await websocket.close(code=1008)
+        return
+
     await websocket.accept()
-    connection_id = websocket.query_params.get("id", generate_connection_id())
+    connection_id = generate_connection_id()
     logger.info(f"Multiplayer hub connected: {connection_id}")
 
     try:

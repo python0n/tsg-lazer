@@ -16,12 +16,17 @@ import secrets
 from dataclasses import dataclass
 from typing import Any
 
+from fastapi import Request
 from fastapi import WebSocket
+from fastapi.responses import JSONResponse
+from starlette.requests import HTTPConnection
 
+from app.api.deps import account_from_token
 from app.protocol.serialization import pack_invocation
 from app.protocol.serialization import pack_ping
 from app.protocol.serialization import serialize_argument
 from app.protocol.serialization import unpack_messages
+from app.services import bancho
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +42,23 @@ class SignalRConnection:
     websocket: WebSocket
     user_id: int = 0
     use_messagepack: bool = False
+
+
+async def authenticate(connection: HTTPConnection) -> bancho.BanchoAccount | None:
+    """The account behind the bearer token of a negotiate request or websocket."""
+    scheme, _, token = connection.headers.get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    try:
+        return await account_from_token(token)
+    except bancho.BanchoUnavailable:
+        return None
+
+
+async def negotiate(request: Request) -> JSONResponse:
+    if await authenticate(request) is None:
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+    return JSONResponse(create_negotiate_response())
 
 
 def generate_connection_id() -> str:
