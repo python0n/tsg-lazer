@@ -8,8 +8,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
     && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml README.md ./
-RUN pip install --no-cache-dir .
+COPY pyproject.toml README.md constraints.txt ./
+RUN pip install --no-cache-dir -c constraints.txt .
 
 COPY app/ ./app/
 

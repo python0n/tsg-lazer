@@ -2,6 +2,7 @@ using System.Text.Json;
 using osu.Game.Beatmaps.Legacy;
 using osu.Game.Rulesets.Scoring;
 using osu.Game.Rulesets.Mods;
+using osu.Game.Rulesets.Objects;
 
 namespace Tsg.Rules;
 
@@ -275,5 +276,59 @@ public static class Checks
             packets = snapshots.Select(s => new { time = s.Time, combo = s.Combo, statistics = s.Statistics }),
             frames = filled,
         }));
+    }
+
+    private class Capture
+    {
+        public int mode = 0;
+        public string[] mods = Array.Empty<string>();
+        public ConversionRequest.Packet[] packets = Array.Empty<ConversionRequest.Packet>();
+        public Judged[] judgements = Array.Empty<Judged>();
+        public int max_combo = 0;
+
+        public class Judged
+        {
+            public string type = "";
+            public double start = 0;
+            public double end = 0;
+            public HitResult result = HitResult.None;
+        }
+    }
+
+    /// <summary>
+    /// Real replays played by the game itself (without a window), with every judgement written down:
+    /// the score from the packets against the score from the judgements.
+    /// </summary>
+    public static void Captures(string directory)
+    {
+        foreach (string file in Directory.GetFiles(directory, "*.json").OrderBy(f => f, StringComparer.Ordinal))
+        {
+            var capture = Newtonsoft.Json.JsonConvert.DeserializeObject<Capture>(File.ReadAllText(file))!;
+            string osu = Path.Combine(directory, Path.GetFileName(file).Split('.')[0] + ".osu");
+            LegacyMap make() => new LegacyMap(LegacyMap.Read(File.ReadAllBytes(osu)), capture.mode,
+                r => capture.mods.Select(m => r.CreateModFromAcronym(m)!).ToArray());
+            LegacyMap real = make(), read = make();
+
+            // the last judgement counts: rewinding is not possible here, so there is only one
+            var results = capture.judgements.GroupBy(j => (j.type, j.start, j.end)).ToDictionary(g => g.Key, g => new Queue<HitResult>(g.Select(j => j.result)));
+            int unmatched = 0;
+            foreach (var step in real.Steps)
+            {
+                if (results.TryGetValue((step.Object.GetType().Name, step.Object.StartTime, step.Object.GetEndTime()), out var queue) && queue.TryDequeue(out var result))
+                    step.Result = result;
+                else if (step.Counter != null)
+                    unmatched++;
+            }
+
+            var reconstruction = new Reconstruction(read);
+            reconstruction.Apply(capture.packets.Select(p => new Snapshot(p.Time, p.Statistics, p.Combo)));
+            long a = real.Count(), b = read.Count();
+            int different = real.Steps.Zip(read.Steps).Count(p => p.First.Kind != Kind.Bonus && p.First.Counter != null && p.First.Hit != p.Second.Hit);
+            var last = capture.packets[^1].Statistics;
+            Console.WriteLine($"{Path.GetFileNameWithoutExtension(file),-12} mode {capture.mode} {string.Join("", capture.mods),-8} miss {last.GetValueOrDefault(HitResult.Miss),3} "
+                              + $"real {a,9} read {b,9} error {(b - a) / (double)Math.Max(1, a),9:P3} | hits elsewhere {different}, guessed {reconstruction.Guessed}, "
+                              + $"surplus {reconstruction.Surplus}, missing {reconstruction.Missing}, reversed {reconstruction.Reversed}, gaps {reconstruction.Gaps}, unmatched {unmatched}, "
+                              + $"packets {capture.packets.Length}, combo {capture.max_combo}/{read.MaxCombo}");
+        }
     }
 }

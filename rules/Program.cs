@@ -24,6 +24,12 @@ public class Program
             return;
         }
 
+        if (args is ["check-captures", var captures])
+        {
+            Checks.Captures(captures);
+            return;
+        }
+
         var builder = WebApplication.CreateSlimBuilder(args);
         // a long marathon is a few MB of frames
         builder.WebHost.ConfigureKestrel(o => o.Limits.MaxRequestBodySize = 64 * 1024 * 1024);
