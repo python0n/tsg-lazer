@@ -48,6 +48,9 @@ class Settings(BaseSettings):
 
     # Saving scores: bancho has to allow it too (LAZER_SCORES in its .env)
     scores_enabled: bool = False
+    # Counting everything and keeping the replay, but sending nothing to bancho:
+    # the player gets the result as a message. Has no effect with scores_enabled.
+    scores_test: bool = False
     # counts score v1 and builds .osr files with the code of the client (rules/)
     rules_url: str = "http://tsg-lazer-rules:8080"
 

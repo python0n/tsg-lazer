@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import logging
 from datetime import UTC
 from datetime import datetime
@@ -87,31 +88,38 @@ async def save(user: User, token: PlayToken, sent: ScoreSubmissionRequest) -> di
         raise Refused("TSG does not have this version of the map")
 
     mods = [mod.model_dump(exclude_defaults=True) for mod in sent.mods]
-    converted = await _convert(
-        {
-            "osu": map_file["osu"],
-            "md5": token.beatmap_md5,
-            "beatmap_id": token.beatmap_id,
-            "ruleset_id": token.ruleset_id,
-            "user_id": user.id,
-            "username": user.username,
-            "ended_at": now.isoformat(),
-            "mods": mods,
-            "statistics": sent.statistics,
-            "maximum_statistics": sent.maximum_statistics,
-            "total_score": sent.total_score,
-            "total_score_without_mods": sent.total_score_without_mods or None,
-            "max_combo": sent.max_combo,
-            "accuracy": sent.accuracy,
-            "passed": sent.passed,
-            "pauses": sent.pauses,
-            "frames": recording.frames,
-            "packets": recording.packets,
-        },
-    )
+    play = {
+        "osu": map_file["osu"],
+        "md5": token.beatmap_md5,
+        "beatmap_id": token.beatmap_id,
+        "ruleset_id": token.ruleset_id,
+        "user_id": user.id,
+        "username": user.username,
+        "ended_at": now.isoformat(),
+        "mods": mods,
+        "statistics": sent.statistics,
+        "maximum_statistics": sent.maximum_statistics,
+        "total_score": sent.total_score,
+        "total_score_without_mods": sent.total_score_without_mods or None,
+        "max_combo": sent.max_combo,
+        "accuracy": sent.accuracy,
+        "passed": sent.passed,
+        "pauses": sent.pauses,
+        "frames": recording.frames,
+        "packets": recording.packets,
+    }
+    converted = await _convert(play)
     if converted["refused"]:
         logger.info("play %s of user %s refused: %s", token.id, user.id, converted["refused"])
         raise Refused(converted["refused"])
+
+    if not get_settings().scores_enabled:
+        _keep_test(token.id, play, converted)
+        raise Refused(
+            f"TEST, nothing was saved. Score as in stable: {converted['score']:,}, "
+            f"{converted['n300']}/{converted['n100']}/{converted['n50']}/{converted['nmiss']}, "
+            f"{converted['max_combo']}x, {converted['grade']}",
+        )
 
     frames = base64.b64decode(converted["frames"])
     saved = await bancho_data.submit(
@@ -157,3 +165,15 @@ def _keep_osr(score_id: int, content: bytes) -> None:
         (folder / f"{score_id}.osr").write_bytes(content)
     except OSError as e:
         logger.error("replay of score %s not written: %r", score_id, e)
+
+
+def _keep_test(token_id: int, play: dict, converted: dict) -> None:
+    """Everything about a test play, to look into it later."""
+    folder = Path(get_settings().replays_path) / "test"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{token_id}.osr").write_bytes(base64.b64decode(converted["osr"]))
+        numbers = {k: v for k, v in converted.items() if k not in ("osr", "frames")}
+        (folder / f"{token_id}.json").write_text(json.dumps({"play": play, "result": numbers}))
+    except OSError as e:
+        logger.error("test play %s not written: %r", token_id, e)

@@ -177,6 +177,24 @@ async def test_score_is_saved_once(client, server):
     assert len(server["submitted"]) == 1
 
 
+async def test_test_mode_counts_but_saves_nothing(client, server, monkeypatch, tmp_path):
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "scores_enabled", False)
+    monkeypatch.setattr(get_settings(), "scores_test", True)
+    monkeypatch.setattr(get_settings(), "replays_path", str(tmp_path))
+    headers = await _login(client)
+    token = (await _token(client, headers)).json()["id"]
+    replays.begin(3, token, _state())
+    replays.add(3, token, _bundle(100, 5))
+    answer = await client.put(
+        f"/api/v2/beatmaps/{MAP_ID}/solo/scores/{token}", json=BODY, headers=headers,
+    )
+    assert answer.status_code == 422 and "1,000" in answer.json()["error"]
+    assert server["submitted"] == []
+    assert (tmp_path / "test" / f"{token}.osr").read_bytes() == b"osr"
+
+
 async def test_failed_play_goes_without_a_replay(client, server):
     headers = await _login(client)
     token = (await _token(client, headers)).json()["id"]

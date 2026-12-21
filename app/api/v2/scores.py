@@ -70,7 +70,7 @@ async def submit_score(
     sent: ScoreSubmissionRequest,
 ) -> JSONResponse | dict:
     """A finished (or failed) play, exchanged for the token given before it."""
-    if not get_settings().scores_enabled:
+    if not (get_settings().scores_enabled or get_settings().scores_test):
         return _error("TSG does not save scores from lazer yet", status.HTTP_503_SERVICE_UNAVAILABLE)
 
     token = await db.get(PlayToken, token_id)

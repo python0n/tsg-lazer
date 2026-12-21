@@ -23,6 +23,21 @@ services:
     restart: unless-stopped
     command: ["redis-server", "--save", "", "--appendonly", "no"]
 
+  # counts score v1 and builds .osr files; nobody but tsg-lazer can reach it
+  tsg-lazer-rules:
+    build: ./rules
+    container_name: tsg-lazer-rules
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    mem_limit: 1g
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "2"
+
   tsg-lazer:
     build: .
     container_name: tsg-lazer
@@ -37,6 +52,8 @@ services:
       tsg-lazer-mysql:
         condition: service_healthy
       tsg-lazer-redis:
+        condition: service_started
+      tsg-lazer-rules:
         condition: service_started
     networks:
       - default

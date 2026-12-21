@@ -92,7 +92,7 @@ async def create_score_token(
     ruleset_id: int = Form(0, ge=0, le=3),
 ) -> ScoreTokenResponse | JSONResponse:
     """The client asks for this right before a play; no token, no score."""
-    if not get_settings().scores_enabled:
+    if not (get_settings().scores_enabled or get_settings().scores_test):
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={"error": "TSG does not save scores from lazer yet"},
