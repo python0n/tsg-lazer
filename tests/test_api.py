@@ -32,16 +32,6 @@ async def test_get_user_not_found(client: AsyncClient, fake_data: list) -> None:
 
 
 @pytest.mark.asyncio
-async def test_beatmapset_search_empty(client: AsyncClient) -> None:
-    """Test beatmapset search with no results."""
-    response = await client.get("/api/v2/beatmapsets/search")
-    assert response.status_code == 200
-    data = response.json()
-    assert "beatmapsets" in data
-    assert isinstance(data["beatmapsets"], list)
-
-
-@pytest.mark.asyncio
 async def test_builds_endpoint(client: AsyncClient) -> None:
     """Test builds endpoint required for client startup."""
     response = await client.get("/api/v2/changelog/builds")

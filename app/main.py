@@ -23,6 +23,7 @@ from app.core.config import get_settings
 from app.core.database import close_db
 from app.core.database import init_db
 from app.services import bancho
+from app.services import maps
 from app.services.hub_state import close_hub_state_service
 from app.services.hub_state import get_hub_state_service
 
@@ -56,6 +57,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     await close_hub_state_service()
     logger.info("Redis hub state service closed")
     await bancho.close()
+    await maps.close()
     await close_db()
     logger.info("Database connections closed")
 
