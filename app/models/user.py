@@ -81,6 +81,8 @@ class User(Base):
 
     # Privilege bitflags (roles). 3 = UNRESTRICTED | VERIFIED (normal user).
     privileges: Mapped[int] = mapped_column(Integer, default=3, server_default="3")
+    # Bumped on password change/reset -> invalidates all previously issued JWTs.
+    token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(
@@ -289,4 +291,23 @@ class PasswordReset(Base):
     used: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, default=lambda: datetime.now(UTC),
+    )
+
+
+class AdminLog(Base):
+    """Audit trail of admin panel actions (who did what to whom)."""
+
+    __tablename__ = "admin_logs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    admin_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True,
+    )
+    target_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True,
+    )
+    action: Mapped[str] = mapped_column(String(32), index=True)
+    detail: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(UTC), index=True,
     )

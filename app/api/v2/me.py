@@ -376,12 +376,12 @@ class PasswordChange(BaseModel):
     new_password: str
 
 
-@router.post("/me/password", status_code=status.HTTP_204_NO_CONTENT)
+@router.post("/me/password")
 async def change_password(
     user: CurrentUser,
     db: DbSession,
     payload: PasswordChange,
-) -> None:
+) -> dict:
     """Change the logged-in user's password.
 
     Returns 422 (NOT 401/403) on a wrong current password, so the BFF's auth
@@ -403,7 +403,19 @@ async def change_password(
             detail="New password must differ from the current one",
         )
     user.password_hash = get_password_hash(payload.new_password)
+    # Invalidate every previously issued token (other sessions, the game client),
+    # then hand back a fresh pair so the CURRENT session survives seamlessly.
+    user.token_version += 1
     await db.commit()
+
+    from app.core.security import create_token_pair
+
+    pair = create_token_pair(user.id, ["*"], user.token_version)
+    return {
+        "access_token": pair.access_token,
+        "refresh_token": pair.refresh_token,
+        "expires_in": pair.expires_in,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -432,6 +444,17 @@ async def set_my_page(user: CurrentUser, db: DbSession, payload: UserPageBody) -
     user.user_page_html = render_user_page(raw) if raw else None
     await db.commit()
     return {"raw": user.user_page or "", "html": user.user_page_html or ""}
+
+
+@router.post("/me/page/preview")
+async def preview_page(user: CurrentUser, payload: UserPageBody) -> dict:
+    """Render BBCode to HTML without saving (editor preview). Authed, no DB write."""
+    if len(payload.content) > MAX_PAGE_LENGTH:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Page content too long (max {MAX_PAGE_LENGTH} characters)",
+        )
+    return {"html": render_user_page(payload.content.strip())}
 
 
 class ProfileOrderBody(BaseModel):

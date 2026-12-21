@@ -39,6 +39,10 @@ async def get_current_user(
     if user is None or user.is_restricted:
         return None
 
+    # Token issued before the last password change/reset -> invalid.
+    if token_data.token_version != user.token_version:
+        return None
+
     return user
 
 

@@ -20,11 +20,15 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from app.api.deps import AdminUser
+from app.core.ratelimit import allow
+from app.core.ratelimit import client_ip
 from app.api.deps import DbSession
 from app.core.security import get_password_hash
+from app.api.v2.admin import log_admin_action
 from app.models.user import PasswordReset
 from app.models.user import User
 from fastapi import APIRouter
+from fastapi import Request
 from fastapi import HTTPException
 from fastapi import status
 
@@ -69,6 +73,7 @@ async def generate_reset(admin: AdminUser, db: DbSession, user_id: int) -> Reset
     token = secrets.token_urlsafe(32)
     expires_at = datetime.now(UTC) + RESET_TTL
     db.add(PasswordReset(token=token, user_id=user_id, expires_at=expires_at, used=False))
+    log_admin_action(db, admin.id, "reset_password", target_id=user_id)
     await db.commit()
     return ResetTokenResponse(token=token, expires_at=expires_at)
 
@@ -102,8 +107,15 @@ async def verify_reset(db: DbSession, token: str) -> ResetInfoResponse:
 
 
 @router.post("/password-reset/{token}", status_code=status.HTTP_204_NO_CONTENT)
-async def confirm_reset(db: DbSession, token: str, payload: ResetConfirm) -> None:
+async def confirm_reset(
+    request: Request, db: DbSession, token: str, payload: ResetConfirm,
+) -> None:
     """Public: set a new password using a valid token."""
+    if not allow(f"pwreset:{client_ip(request)}", limit=10, window=300):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many attempts, try again later",
+        )
     if len(payload.new_password) < 8:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -117,5 +129,6 @@ async def confirm_reset(db: DbSession, token: str, payload: ResetConfirm) -> Non
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invalid reset link")
 
     user.password_hash = get_password_hash(payload.new_password)
+    user.token_version += 1  # kill all existing sessions/tokens
     row.used = True
     await db.commit()

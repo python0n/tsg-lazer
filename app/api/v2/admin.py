@@ -5,16 +5,24 @@ moderate (restrict/unrestrict, edit role privileges). Password reset by email is
 intentionally NOT here yet (needs SMTP + a token table) — separate feature.
 """
 
+from datetime import UTC
+from datetime import datetime
+
 from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy import or_
 from sqlalchemy import select
+from sqlalchemy.orm import aliased
 
 from app.api.deps import AdminUser
 from app.api.deps import DbSession
 from app.core import privileges as priv
 from app.core.bbcode import MAX_PAGE_LENGTH
 from app.core.bbcode import render_user_page
+from app.models.beatmap import Beatmap
+from app.models.beatmap import BeatmapSet
+from app.models.beatmap import BeatmapStatus
+from app.models.user import AdminLog
 from app.models.user import User
 from fastapi import APIRouter
 from fastapi import File
@@ -64,6 +72,17 @@ def _row(u: User) -> AdminUserRow:
         is_restricted=u.is_restricted,
         is_bot=u.is_bot,
     )
+
+
+def log_admin_action(
+    db,
+    admin_id: int,
+    action: str,
+    target_id: int | None = None,
+    detail: str | None = None,
+) -> None:
+    """Queue an audit-log row; committed together with the action itself."""
+    db.add(AdminLog(admin_id=admin_id, target_id=target_id, action=action, detail=detail))
 
 
 @router.get("/users", response_model=AdminUserList)
@@ -144,6 +163,13 @@ async def update_user_admin(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="You cannot restrict your own account",
             )
+        if payload.is_restricted != user.is_restricted:
+            log_admin_action(
+                db,
+                admin.id,
+                "restrict" if payload.is_restricted else "unrestrict",
+                target_id=user.id,
+            )
         user.is_restricted = payload.is_restricted
 
     if payload.privileges is not None:
@@ -157,6 +183,14 @@ async def update_user_admin(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="You cannot remove your own administrator privilege",
+            )
+        if payload.privileges != user.privileges:
+            log_admin_action(
+                db,
+                admin.id,
+                "privileges",
+                target_id=user.id,
+                detail=f"{user.privileges} -> {payload.privileges}",
             )
         user.privileges = payload.privileges
 
@@ -196,6 +230,13 @@ async def set_user_page(
     raw = payload.content.strip()
     user.user_page = raw or None
     user.user_page_html = render_user_page(raw) if raw else None
+    log_admin_action(
+        db,
+        admin.id,
+        "set_page",
+        target_id=user.id,
+        detail=f"{len(raw)} chars" if raw else "cleared",
+    )
     await db.commit()
 
 
@@ -231,4 +272,220 @@ async def set_user_cover(
         fit=(2400, 1000),
     )
     user.cover_url = _public_url("covers", filename)
+    log_admin_action(db, admin.id, "set_cover", target_id=user.id)
     await db.commit()
+
+
+class AdminLogRow(BaseModel):
+    id: int
+    admin_id: int
+    admin_username: str
+    target_id: int | None
+    target_username: str | None
+    action: str
+    detail: str | None
+    created_at: datetime
+
+
+class AdminLogList(BaseModel):
+    logs: list[AdminLogRow]
+    total: int
+    page: int
+    pages: int
+
+
+@router.get("/logs", response_model=AdminLogList)
+async def list_logs(
+    admin: AdminUser,
+    db: DbSession,
+    page: int = Query(1, ge=1),
+    limit: int = Query(25, ge=1, le=100),
+) -> AdminLogList:
+    """Paginated audit log, newest first."""
+    total = (
+        await db.execute(select(func.count()).select_from(AdminLog))
+    ).scalar_one()
+
+    admin_u = aliased(User)
+    target_u = aliased(User)
+    rows = (
+        await db.execute(
+            select(AdminLog, admin_u.username, target_u.username)
+            .join(admin_u, admin_u.id == AdminLog.admin_id)
+            .outerjoin(target_u, target_u.id == AdminLog.target_id)
+            .order_by(AdminLog.id.desc())
+            .offset((page - 1) * limit)
+            .limit(limit),
+        )
+    ).all()
+
+    pages = max(1, (total + limit - 1) // limit)
+    return AdminLogList(
+        logs=[
+            AdminLogRow(
+                id=log.id,
+                admin_id=log.admin_id,
+                admin_username=admin_name,
+                target_id=log.target_id,
+                target_username=target_name,
+                action=log.action,
+                detail=log.detail,
+                created_at=log.created_at,
+            )
+            for log, admin_name, target_name in rows
+        ],
+        total=total,
+        page=page,
+        pages=pages,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Beatmap status management (local ranking, Shiina "mapranking" style)
+# ---------------------------------------------------------------------------
+
+class AdminBeatmapsetRow(BaseModel):
+    id: int
+    artist: str
+    title: str
+    creator: str
+    status: int
+    status_name: str
+    beatmap_count: int
+
+
+class AdminBeatmapsetList(BaseModel):
+    beatmapsets: list[AdminBeatmapsetRow]
+    total: int
+    page: int
+    pages: int
+
+
+class BeatmapsetStatusUpdate(BaseModel):
+    status: int
+
+
+def _status_name(value: int) -> str:
+    try:
+        return BeatmapStatus(value).name.lower()
+    except ValueError:
+        return "unknown"
+
+
+@router.get("/beatmapsets", response_model=AdminBeatmapsetList)
+async def list_beatmapsets_admin(
+    admin: AdminUser,
+    db: DbSession,
+    query: str | None = Query(None, max_length=100),
+    page: int = Query(1, ge=1),
+    limit: int = Query(25, ge=1, le=100),
+) -> AdminBeatmapsetList:
+    """Paginated beatmapset list with optional artist/title/creator search."""
+    where = []
+    if query:
+        q = query.strip()
+        if q:
+            like = f"%{q}%"
+            where.append(
+                or_(
+                    BeatmapSet.artist.ilike(like),
+                    BeatmapSet.title.ilike(like),
+                    BeatmapSet.creator.ilike(like),
+                ),
+            )
+
+    total = (
+        await db.execute(select(func.count()).select_from(BeatmapSet).where(*where))
+    ).scalar_one()
+
+    rows = (
+        await db.execute(
+            select(BeatmapSet, func.count(Beatmap.id))
+            .outerjoin(Beatmap, Beatmap.beatmapset_id == BeatmapSet.id)
+            .where(*where)
+            .group_by(BeatmapSet.id)
+            .order_by(BeatmapSet.id.desc())
+            .offset((page - 1) * limit)
+            .limit(limit),
+        )
+    ).all()
+
+    pages = max(1, (total + limit - 1) // limit)
+    return AdminBeatmapsetList(
+        beatmapsets=[
+            AdminBeatmapsetRow(
+                id=bs.id,
+                artist=bs.artist,
+                title=bs.title,
+                creator=bs.creator,
+                status=int(bs.status),
+                status_name=_status_name(int(bs.status)),
+                beatmap_count=count,
+            )
+            for bs, count in rows
+        ],
+        total=total,
+        page=page,
+        pages=pages,
+    )
+
+
+@router.patch("/beatmapsets/{set_id}", response_model=AdminBeatmapsetRow)
+async def set_beatmapset_status(
+    admin: AdminUser,
+    db: DbSession,
+    set_id: int,
+    payload: BeatmapsetStatusUpdate,
+) -> AdminBeatmapsetRow:
+    """Set ranked status on a beatmapset (cascades to all its difficulties)."""
+    try:
+        new_status = BeatmapStatus(payload.status)
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid status value",
+        )
+
+    bs = (
+        await db.execute(select(BeatmapSet).where(BeatmapSet.id == set_id))
+    ).scalar_one_or_none()
+    if bs is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Beatmapset not found")
+
+    old_status = int(bs.status)
+    if old_status != int(new_status):
+        log_admin_action(
+            db,
+            admin.id,
+            "map_status",
+            detail=f"set {bs.id} ({bs.artist} - {bs.title}): "
+                   f"{_status_name(old_status)} -> {_status_name(int(new_status))}",
+        )
+
+    bs.status = new_status
+    if new_status in (
+        BeatmapStatus.RANKED, BeatmapStatus.APPROVED,
+        BeatmapStatus.QUALIFIED, BeatmapStatus.LOVED,
+    ):
+        if bs.ranked_date is None:
+            bs.ranked_date = datetime.now(UTC)
+    else:
+        bs.ranked_date = None
+
+    maps = (
+        await db.execute(select(Beatmap).where(Beatmap.beatmapset_id == set_id))
+    ).scalars().all()
+    for m in maps:
+        m.status = new_status
+
+    await db.commit()
+    await db.refresh(bs)
+    return AdminBeatmapsetRow(
+        id=bs.id,
+        artist=bs.artist,
+        title=bs.title,
+        creator=bs.creator,
+        status=int(bs.status),
+        status_name=_status_name(int(bs.status)),
+        beatmap_count=len(maps),
+    )

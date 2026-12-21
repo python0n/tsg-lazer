@@ -21,6 +21,7 @@ class TokenData(BaseModel):
     user_id: int
     scopes: list[str] = []
     exp: datetime | None = None
+    token_version: int = 0
 
 
 class TokenPair(BaseModel):
@@ -94,18 +95,21 @@ def decode_token(token: str) -> TokenData | None:
         scopes: list[str] = payload.get("scopes", [])
         exp = payload.get("exp")
         exp_datetime = datetime.fromtimestamp(exp, tz=UTC) if exp else None
-        return TokenData(user_id=user_id, scopes=scopes, exp=exp_datetime)
+        token_version = int(payload.get("tv", 0))
+        return TokenData(
+            user_id=user_id, scopes=scopes, exp=exp_datetime, token_version=token_version,
+        )
     except (JWTError, ValueError):
         return None
 
 
-def create_token_pair(user_id: int, scopes: list[str]) -> TokenPair:
+def create_token_pair(user_id: int, scopes: list[str], token_version: int = 0) -> TokenPair:
     """Create an access/refresh token pair for a user."""
     access_token = create_access_token(
-        data={"sub": user_id, "scopes": scopes},
+        data={"sub": user_id, "scopes": scopes, "tv": token_version},
     )
     refresh_token = create_refresh_token(
-        data={"sub": user_id, "scopes": scopes},
+        data={"sub": user_id, "scopes": scopes, "tv": token_version},
     )
     return TokenPair(
         access_token=access_token,

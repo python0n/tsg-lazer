@@ -6,12 +6,15 @@ from datetime import timedelta
 
 from fastapi import APIRouter
 from fastapi import Form
+from fastapi import Request
 from fastapi import HTTPException
 from fastapi import status
 from pydantic import BaseModel
 from sqlalchemy import select
 
 from app.api.deps import DbSession
+from app.core.ratelimit import allow
+from app.core.ratelimit import client_ip
 from app.core.security import create_token_pair
 from app.core.security import decode_token
 from app.core.security import verify_password
@@ -31,6 +34,7 @@ class TokenResponse(BaseModel):
 
 @router.post("/oauth/token", response_model=TokenResponse)
 async def get_token(
+    request: Request,
     db: DbSession,
     grant_type: str = Form(...),
     username: str | None = Form(None),
@@ -49,6 +53,12 @@ async def get_token(
     - client_credentials grant
     """
     if grant_type == "password":
+        # Brute-force protection: 10 attempts / 5 min per IP.
+        if not allow(f"oauth:{client_ip(request)}", limit=10, window=300):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many login attempts, try again later",
+            )
         if not username or not password:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -86,7 +96,7 @@ async def get_token(
         scopes = scope.split() if scope else ["*"]
 
         # Create token pair
-        token_pair = create_token_pair(user.id, scopes)
+        token_pair = create_token_pair(user.id, scopes, user.token_version)
 
         # Update last visit
         user.last_visit = datetime.now(UTC)
@@ -122,8 +132,15 @@ async def get_token(
                 detail="User not found or restricted",
             )
 
+        # Refresh token from before a password change/reset -> reject.
+        if token_data.token_version != user.token_version:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid refresh token",
+            )
+
         # Create new token pair
-        token_pair = create_token_pair(user.id, token_data.scopes)
+        token_pair = create_token_pair(user.id, token_data.scopes, user.token_version)
 
         return TokenResponse(
             access_token=token_pair.access_token,
