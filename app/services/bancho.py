@@ -11,6 +11,8 @@ import hashlib
 import logging
 import time
 from dataclasses import dataclass
+from datetime import UTC
+from datetime import datetime
 
 import httpx
 from sqlalchemy import select
@@ -120,7 +122,7 @@ async def get_account(user_id: int) -> BanchoAccount | None:
     return await _post("/v1/lazer/account", {"id": user_id})
 
 
-async def sync_user(db: AsyncSession, account: BanchoAccount) -> User:
+async def sync_user(db: AsyncSession, account: BanchoAccount, *, visit: bool = False) -> User:
     """Create or refresh the local mirror row of a bancho account."""
     user = (
         await db.execute(select(User).where(User.id == account.id))
@@ -134,6 +136,9 @@ async def sync_user(db: AsyncSession, account: BanchoAccount) -> User:
         "is_supporter": bool(account.priv & int(Privileges.SUPPORTER | Privileges.PREMIUM)),
         "avatar_url": f"{settings.avatar_base_url.rstrip('/')}/{account.id}",
     }
+    # the client reads a missing last_visit as "this player hides their presence"
+    if visit or user is None or user.last_visit is None:
+        wanted["last_visit"] = datetime.now(UTC)
 
     if user is None:
         user = User(

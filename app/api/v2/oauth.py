@@ -120,7 +120,7 @@ async def get_token(
             status.HTTP_403_FORBIDDEN, "access_denied", "This account is restricted.",
         )
 
-    await bancho.sync_user(db, account)
+    await bancho.sync_user(db, account, visit=True)
     return _tokens(account)
 
 

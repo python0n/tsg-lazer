@@ -30,6 +30,8 @@ async def test_login_keeps_bancho_id(client, db_session, fake_bancho):
     me = await client.get("/api/v2/me", headers=_auth(r.json()["access_token"]))
     assert me.status_code == 200
     assert (me.json()["id"], me.json()["username"]) == (3, "Player One")
+    # no last_visit = the client shows the player as "appear offline"
+    assert me.json()["last_visit"] and me.json()["last_visit"].endswith(("Z", "+00:00"))
     row = (await db_session.execute(select(User))).scalar_one()
     assert row.password_hash == "!" and row.country_acronym == "PL"
     assert (await _login(client)).status_code == 200  # second login, same row

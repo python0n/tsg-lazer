@@ -1,12 +1,21 @@
 """Pydantic schemas for API responses."""
 
-from datetime import datetime
+from datetime import UTC
+from datetime import datetime as _datetime
+from typing import Annotated
 from typing import Any
 
+from pydantic import AfterValidator
 from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import computed_field
 from pydantic import Field
+
+# The database returns dates without a zone; they are UTC and must say so,
+# otherwise the client reads them as its local time.
+datetime = Annotated[
+    _datetime, AfterValidator(lambda d: d if d.tzinfo else d.replace(tzinfo=UTC)),
+]
 
 # All profile sections in their default order (osu-web SECTIONS style).
 PROFILE_SECTIONS = ["me", "top_ranks", "historical"]
