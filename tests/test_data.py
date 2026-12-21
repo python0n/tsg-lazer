@@ -11,6 +11,7 @@ async def test_profile(client, fake_data):
     assert user["statistics"]["global_rank"] == 4 and user["statistics"]["pp"] == 5635
     assert user["statistics"]["level"]["current"] > 90
     assert user["scores_best_count"] == 830
+    assert user["profile_order"] == ["top_ranks", "historical"]
     assert (await client.get("/api/v2/users/Player One/osu?key=username")).json()["id"] == 3
     assert (await client.get("/api/v2/users/77/osu?key=id")).status_code == 404
 

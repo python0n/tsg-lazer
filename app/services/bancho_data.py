@@ -296,6 +296,8 @@ def _user(player: dict, mode: int) -> dict:
         "join_date": _date(info["creation_time"]),
         "last_visit": _date(info["latest_activity"]),
         "cover_url": None,
+        # the client draws only the sections named here
+        "profile_order": ["top_ranks", "historical"],
         "statistics": everything.get(RULESETS[mode]),
         "statistics_rulesets": everything,
     }
