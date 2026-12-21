@@ -461,3 +461,38 @@ async def search(name: str, limit: int) -> list[dict]:
     answer = await _v1("search_players", q=name)
     ids = [row["id"] for row in (answer or {}).get("result", []) if row["id"] >= 3][:limit]
     return await users(ids)
+
+
+# --- saving scores --------------------------------------------------------
+
+
+async def map_file(md5: str) -> dict | None:
+    """{"id", "status", "mode", "osu" (base64)} of one exact version of a map."""
+    return await _lazer("map_file", md5=md5) or None
+
+
+class SubmitRefused(Exception):
+    def __init__(self, status: int) -> None:
+        super().__init__(f"bancho answered {status}")
+        self.status = status
+
+
+async def submit(payload: dict) -> dict:
+    try:
+        # longer than usual: pp, rankings and announcements happen in between
+        response = await _get_client().post("/v1/lazer/submit", json=payload, timeout=25.0)
+    except httpx.HTTPError as e:
+        logger.error("bancho did not confirm a score: %r", e)
+        raise BanchoUnavailable from e
+    if response.status_code != 200:
+        logger.error("bancho refused a score: %s %s", response.status_code, response.text[:200])
+        raise SubmitRefused(response.status_code)
+
+    answer = response.json()
+    row = answer["score"]
+    # the client asks for the new numbers right after this
+    _players.pop(row["userid"], None)
+    for mode in range(9):
+        _counts.pop((row["userid"], mode), None)
+    user = user_compact(row["userid"], row["name"], row["country"])
+    return {**score(row, answer["map_id"], user=user), "position": answer["position"]}

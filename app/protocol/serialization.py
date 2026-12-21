@@ -83,6 +83,13 @@ def pack_completion(invocation_id: str | None, result: Any) -> bytes:
     return _write_varint(len(packed)) + packed
 
 
+def pack_void_completion(invocation_id: str, error: str | None = None) -> bytes:
+    """Tell the client that a call without a result is done (or failed)."""
+    message = [3, {}, invocation_id, 1, error] if error else [3, {}, invocation_id, 2]
+    packed = msgpack.packb(message)
+    return _write_varint(len(packed)) + packed
+
+
 def pack_ping() -> bytes:
     """Pack a SignalR ping message."""
     packed = msgpack.packb([6])

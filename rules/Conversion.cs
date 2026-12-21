@@ -1,0 +1,240 @@
+using Newtonsoft.Json;
+using osu.Game.Beatmaps;
+using osu.Game.IO.Legacy;
+using osu.Game.Online.API;
+using osu.Game.Online.API.Requests.Responses;
+using osu.Game.Replays;
+using osu.Game.Replays.Legacy;
+using osu.Game.Rulesets;
+using osu.Game.Rulesets.Mods;
+using osu.Game.Rulesets.Scoring;
+using osu.Game.Scoring;
+using osu.Game.Scoring.Legacy;
+
+namespace Tsg.Rules;
+
+public class ConversionRequest
+{
+    [JsonProperty("osu")] public byte[] Osu = Array.Empty<byte>();
+    [JsonProperty("md5")] public string Md5 = "";
+    [JsonProperty("beatmap_id")] public int BeatmapId;
+    [JsonProperty("ruleset_id")] public int RulesetId;
+    [JsonProperty("user_id")] public int UserId;
+    [JsonProperty("username")] public string Username = "";
+    [JsonProperty("ended_at")] public DateTimeOffset EndedAt;
+    [JsonProperty("mods")] public APIMod[] Mods = Array.Empty<APIMod>();
+    [JsonProperty("statistics")] public Dictionary<HitResult, int> Statistics = new Dictionary<HitResult, int>();
+    [JsonProperty("maximum_statistics")] public Dictionary<HitResult, int> MaximumStatistics = new Dictionary<HitResult, int>();
+    [JsonProperty("total_score")] public long TotalScore;
+    [JsonProperty("total_score_without_mods")] public long? TotalScoreWithoutMods;
+    [JsonProperty("max_combo")] public int MaxCombo;
+    [JsonProperty("accuracy")] public double Accuracy;
+    [JsonProperty("passed")] public bool Passed = true;
+    [JsonProperty("pauses")] public int[] Pauses = Array.Empty<int>();
+
+    /// <summary>[time, x, y, buttons], x and y may be null.</summary>
+    [JsonProperty("frames")] public double?[][] Frames = Array.Empty<double?[]>();
+
+    /// <summary>Running totals of the client, in the order they came.</summary>
+    [JsonProperty("packets")] public Packet[] Packets = Array.Empty<Packet>();
+
+    public class Packet
+    {
+        [JsonProperty("time")] public double Time;
+        [JsonProperty("combo")] public int Combo;
+        [JsonProperty("statistics")] public Dictionary<HitResult, int> Statistics = new Dictionary<HitResult, int>();
+    }
+}
+
+public class ConversionResult
+{
+    /// <summary>Why the play cannot go to the rankings, null when it can.</summary>
+    [JsonProperty("refused")] public string? Refused;
+
+    [JsonProperty("score")] public long Score;
+    [JsonProperty("mods")] public int Mods;
+    [JsonProperty("classic")] public bool Classic;
+    [JsonProperty("n300")] public int N300;
+    [JsonProperty("n100")] public int N100;
+    [JsonProperty("n50")] public int N50;
+    [JsonProperty("ngeki")] public int Geki;
+    [JsonProperty("nkatu")] public int Katu;
+    [JsonProperty("nmiss")] public int Miss;
+    [JsonProperty("max_combo")] public int MaxCombo;
+    [JsonProperty("perfect")] public bool Perfect;
+    [JsonProperty("grade")] public string Grade = "D";
+
+    /// <summary>Packets in which the order of hits was a guess.</summary>
+    [JsonProperty("guessed")] public int Guessed;
+
+    /// <summary>A whole .osr file as the lazer client writes it.</summary>
+    [JsonProperty("osr")] public byte[] Osr = Array.Empty<byte>();
+
+    /// <summary>Only the compressed frames, as stable sends them and bancho keeps them.</summary>
+    [JsonProperty("frames")] public byte[] Frames = Array.Empty<byte>();
+}
+
+public static class Conversion
+{
+    // what exists in stable and counts there; everything else belongs to other modes
+    private static readonly HashSet<string> allowed = new HashSet<string>
+    {
+        "NF", "EZ", "HD", "HR", "SD", "PF", "DT", "NC", "HT", "FL", "SO", "TD", "RX", "AP", "CL",
+        "FI", "MR", "1K", "2K", "3K", "4K", "5K", "6K", "7K", "8K", "9K",
+    };
+
+    public static ConversionResult Convert(ConversionRequest request)
+    {
+        var ruleset = LegacyMap.CreateRuleset(request.RulesetId);
+        var mods = new List<Mod>();
+
+        foreach (var apiMod in request.Mods)
+        {
+            var mod = apiMod.ToMod(ruleset);
+            if (mod is UnknownMod || !allowed.Contains(mod.Acronym) || (mod is ModMirror && request.RulesetId != 3))
+                return refuse($"mod {apiMod.Acronym} does not exist in stable");
+            if (!mod.UsesDefaultConfiguration)
+                return refuse($"mod {apiMod.Acronym} has changed settings");
+            mods.Add(mod);
+        }
+
+        var beatmap = LegacyMap.Read(request.Osu);
+        if (beatmap.BeatmapInfo.Ruleset.OnlineID != request.RulesetId && beatmap.BeatmapInfo.Ruleset.OnlineID != 0)
+            return refuse("the map is for another game mode");
+
+        var map = new LegacyMap(beatmap, request.RulesetId, _ => mods.ToArray());
+
+        var final = request.Statistics;
+        var reconstruction = new Reconstruction(map);
+        reconstruction.Apply(request.Packets.Select(p => new Snapshot(p.Time, p.Statistics, p.Combo)));
+
+        var last = request.Packets.LastOrDefault();
+        if (last == null || request.Frames.Length < 2)
+            return refuse("no replay");
+        if (!sameHits(last.Statistics, final))
+            return refuse("the replay is not complete");
+        if (reconstruction.Gaps > 0)
+            return refuse("a part of the replay is missing");
+        if (reconstruction.Reversed > 0 || reconstruction.Surplus > 0)
+            return refuse("the replay does not match the map");
+        if (request.Passed && reconstruction.Missing > 0)
+            return refuse("the replay does not cover the whole map");
+        if (request.MaxCombo > map.MaxCombo)
+            return refuse("the combo is higher than the map allows");
+
+        var info = new ScoreInfo(new BeatmapInfo(ruleset.RulesetInfo) { MD5Hash = request.Md5, OnlineID = request.BeatmapId }, ruleset.RulesetInfo)
+        {
+            User = new APIUser { Id = request.UserId, Username = request.Username },
+            Mods = mods.ToArray(),
+            Statistics = final,
+            MaximumStatistics = request.MaximumStatistics,
+            TotalScore = request.TotalScore,
+            TotalScoreWithoutMods = request.TotalScoreWithoutMods ?? 0,
+            MaxCombo = request.MaxCombo,
+            Accuracy = request.Accuracy,
+            Date = request.EndedAt,
+            Passed = request.Passed,
+            ClientVersion = "tsg",
+        };
+        foreach (int pause in request.Pauses)
+            info.Pauses.Add(pause);
+
+        var result = new ConversionResult
+        {
+            Score = map.Count(),
+            Mods = (int)ruleset.ConvertToLegacyMods(mods.ToArray()),
+            Classic = mods.OfType<ModClassic>().Any(),
+            N300 = info.GetCount300() ?? 0,
+            N100 = info.GetCount100() ?? 0,
+            N50 = info.GetCount50() ?? 0,
+            Miss = info.GetCountMiss() ?? 0,
+            Geki = info.GetCountGeki() ?? 0,
+            Katu = info.GetCountKatu() ?? 0,
+            MaxCombo = request.MaxCombo,
+            Perfect = request.MaxCombo == map.MaxCombo,
+            Guessed = reconstruction.Guessed,
+        };
+
+        // lazer has no such thing in osu!
+        if (request.RulesetId == 0)
+            (result.Geki, result.Katu) = map.CountSections();
+
+        result.Grade = StableGrade(request.RulesetId, result, mods);
+        info.Rank = ruleset.CreateScoreProcessor().RankFromScore(request.Accuracy, final);
+
+        var frames = request.Frames.Select(f => new LegacyReplayFrame(f[0] ?? 0, (float?)f[1], (float?)f[2], (ReplayButtonState)(int)(f[3] ?? 0)))
+                            .OrderBy(f => f.Time).ToList();
+
+        var score = new Score
+        {
+            ScoreInfo = info,
+            Replay = new Replay { Frames = frames.Cast<osu.Game.Rulesets.Replays.ReplayFrame>().ToList() },
+        };
+
+        using var stream = new MemoryStream();
+        new LegacyScoreEncoder(score, beatmap).Encode(stream, true);
+        result.Osr = stream.ToArray();
+        result.Frames = ReadFrames(result.Osr);
+        return result;
+
+        static ConversionResult refuse(string reason) => new ConversionResult { Refused = reason };
+    }
+
+    private static bool sameHits(IReadOnlyDictionary<HitResult, int> a, IReadOnlyDictionary<HitResult, int> b)
+        => Enum.GetValues<HitResult>().Where(r => r is >= HitResult.Miss and <= HitResult.Perfect)
+               .All(r => a.GetValueOrDefault(r) == b.GetValueOrDefault(r));
+
+    public static byte[] ReadFrames(byte[] osr)
+    {
+        using var reader = new SerializationReader(new MemoryStream(osr));
+        reader.ReadByte();
+        reader.ReadInt32();
+        for (int i = 0; i < 3; i++)
+            reader.ReadString();
+        for (int i = 0; i < 6; i++)
+            reader.ReadUInt16();
+        reader.ReadInt32();
+        reader.ReadUInt16();
+        reader.ReadBoolean();
+        reader.ReadInt32();
+        reader.ReadString();
+        reader.ReadDateTime();
+        return reader.ReadByteArray();
+    }
+
+    public static string StableGrade(int mode, ConversionResult r, IReadOnlyList<Mod> mods)
+    {
+        bool silver = mods.Any(m => m is ModHidden or ModFlashlight || m.Acronym == "FI");
+        string ss = silver ? "XH" : "X", s = silver ? "SH" : "S";
+        double total;
+
+        switch (mode)
+        {
+            case 0:
+            case 1:
+            {
+                total = r.N300 + r.N100 + r.N50 + r.Miss;
+                double good = r.N300 / total;
+                if (r.N300 == total) return ss;
+                if (good > 0.9 && r.N50 / total <= 0.01 && r.Miss == 0) return s;
+                if ((good > 0.8 && r.Miss == 0) || good > 0.9) return "A";
+                if ((good > 0.7 && r.Miss == 0) || good > 0.8) return "B";
+                return good > 0.6 ? "C" : "D";
+            }
+
+            case 2:
+            {
+                total = r.N300 + r.N100 + r.N50 + r.Katu + r.Miss;
+                double accuracy = (r.N300 + r.N100 + r.N50) / total;
+                return accuracy == 1 ? ss : accuracy > 0.98 ? s : accuracy > 0.94 ? "A" : accuracy > 0.9 ? "B" : accuracy > 0.85 ? "C" : "D";
+            }
+
+            default:
+            {
+                total = r.Geki + r.N300 + r.Katu + r.N100 + r.N50 + r.Miss;
+                double accuracy = ((r.Geki + r.N300) * 300 + r.Katu * 200 + r.N100 * 100 + r.N50 * 50) / (total * 300);
+                return accuracy == 1 ? ss : accuracy > 0.95 ? s : accuracy > 0.9 ? "A" : accuracy > 0.8 ? "B" : accuracy > 0.7 ? "C" : "D";
+            }
+        }
+    }
+}

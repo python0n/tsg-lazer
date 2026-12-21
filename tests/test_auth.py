@@ -89,7 +89,7 @@ async def test_account_endpoints_are_gone(client, fake_bancho):
 async def test_no_score_token_while_scores_are_off(client, fake_bancho):
     token = (await _login(client)).json()["access_token"]
     r = await client.post(
-        "/api/v2/beatmaps/1/solo/scores", data={"beatmap_hash": "x"}, headers=_auth(token),
+        "/api/v2/beatmaps/1/solo/scores", data={"beatmap_hash": "a" * 32}, headers=_auth(token),
     )
     assert r.status_code == 503
 

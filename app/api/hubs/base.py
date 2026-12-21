@@ -24,6 +24,7 @@ from starlette.requests import HTTPConnection
 from app.api.deps import account_from_token
 from app.protocol.serialization import pack_invocation
 from app.protocol.serialization import pack_ping
+from app.protocol.serialization import pack_void_completion
 from app.protocol.serialization import serialize_argument
 from app.protocol.serialization import unpack_messages
 from app.services import bancho
@@ -186,6 +187,28 @@ async def send_completion(
         await websocket.send_text(json.dumps(completion_msg) + SIGNALR_RECORD_SEPARATOR)
 
 
+async def _handle(websocket: WebSocket, use_messagepack: bool, message_handler, parsed: dict) -> None:
+    """Run one call of the client and tell it when that is done.
+
+    A handler that sends an answer of its own returns True.
+    """
+    invocation_id = parsed.get("invocationId")
+    error = None
+    try:
+        if await message_handler(parsed):
+            return
+    except Exception:
+        logger.exception("hub method %s failed", parsed.get("target"))
+        error = "An error occurred on the server"
+    if not invocation_id:
+        return
+    if use_messagepack:
+        await websocket.send_bytes(pack_void_completion(invocation_id, error))
+    else:
+        message = {"type": 3, "invocationId": invocation_id} | ({"error": error} if error else {})
+        await websocket.send_text(json.dumps(message) + SIGNALR_RECORD_SEPARATOR)
+
+
 async def run_message_loop(
     websocket: WebSocket,
     use_messagepack: bool,
@@ -232,7 +255,7 @@ async def run_message_loop(
                     await send_ping(websocket, use_messagepack)
 
                 elif msg_type == 1:  # Invocation
-                    await message_handler(parsed)
+                    await _handle(websocket, use_messagepack, message_handler, parsed)
 
         except asyncio.TimeoutError:
             # Send keepalive ping

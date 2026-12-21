@@ -1,4 +1,7 @@
-"""Maps: bancho decides about statuses, public mirrors supply the descriptions."""
+"""Maps: bancho decides about statuses, public mirrors supply the descriptions.
+
+Sets uploaded to this server (BSS) are known only to bancho.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from app.core.config import get_settings
 from app.services import bancho_data
 from app.services.bancho import BanchoUnavailable
 
@@ -19,6 +23,7 @@ HEADERS = {"User-Agent": "tsg-lazer"}
 CACHE_TTL = 600.0
 CACHE_MAX = 2000
 PAGE_SIZE = 50
+BSS_SET_ID_MIN = 1_073_741_824
 
 # the order a set takes its status from: the best of its difficulties
 _STATUS_ORDER = ("ranked", "approved", "loved", "qualified", "pending", "graveyard")
@@ -54,8 +59,54 @@ async def _mirror(url: str, **params: Any) -> Any:
         return None
 
 
+def _bss_set(rows: list[dict]) -> dict:
+    """One set out of the rows bancho gives for its difficulties."""
+    first = rows[0]
+    base = f"{get_settings().bss_cover_url.rstrip('/')}/{first['set_id']}"
+    beatmaps = [bancho_data.beatmap(row, row["map_mode"]) for row in rows]
+    statuses = {entry["status"] for entry in beatmaps}
+    updated = max(entry["last_updated"] for entry in beatmaps)
+    return {
+        **bancho_data.beatmapset(first),
+        "status": next((s for s in _STATUS_ORDER if s in statuses), "pending"),
+        "covers": {
+            f"{name}{size}": base for name in ("cover", "card", "list") for size in ("", "@2x")
+        },
+        "preview_url": "",
+        "bpm": first["bpm"],
+        "play_count": sum(row["plays"] for row in rows),
+        "favourite_count": 0,
+        "has_favourited": False,
+        "nsfw": False,
+        "video": False,
+        "storyboard": False,
+        "source": "",
+        "tags": "",
+        "user_id": 0,
+        "submitted_date": updated,
+        "last_updated": updated,
+        "ranked_date": None,
+        "availability": {"download_disabled": False, "more_information": None},
+        "genre": {"id": 1, "name": "Unspecified"},
+        "language": {"id": 1, "name": "Unspecified"},
+        "ratings": [0] * 11,
+        "beatmaps": [{**entry, "user_id": 0} for entry in beatmaps],
+    }
+
+
+async def _bss_sets(**wanted: Any) -> list[dict]:
+    answer = await bancho_data._lazer("bss_maps", **wanted)
+    sets: dict[int, list[dict]] = {}
+    for row in answer.get("maps", []):
+        sets.setdefault(row["set_id"], []).append(row)
+    return [_bss_set(rows) for rows in sets.values()]
+
+
 async def _described_set(set_id: int) -> dict | None:
     """A set as the mirrors know it, statuses still from the official server."""
+    if set_id >= BSS_SET_ID_MIN:
+        found = await _bss_sets(set_id=set_id)
+        return found[0] if found else None
     cached = _sets.get(set_id)
     if cached is not None and cached[0] > time.monotonic():
         return cached[1]
@@ -108,8 +159,8 @@ async def lookup(map_id: int | None = None, checksum: str | None = None) -> dict
 async def get_set(set_id: int) -> dict | None:
     """A whole set, every difficulty with the status it has on TSG."""
     described = await _described_set(set_id)
-    if described is None:
-        return None
+    if described is None or set_id >= BSS_SET_ID_MIN:
+        return described
 
     async def status_of(entry: dict) -> str | None:
         try:
@@ -131,7 +182,10 @@ async def get_set(set_id: int) -> dict | None:
 async def search(
     query: str | None, mode: int | None, category: str, sort: str, page: int,
 ) -> dict:
-    """The map browser. Statuses here are the official ones."""
+    """The map browser. Statuses here are the official ones.
+
+    Sets uploaded to this server come first, before those from the mirror.
+    """
     nothing = {"beatmapsets": [], "cursor": None, "total": 0}
     if category in ("favourites", "mine"):
         return nothing
@@ -151,12 +205,33 @@ async def search(
     elif not query:
         params["sort"] = "ranked_date:desc"
 
+    own: list[dict] = []
+    if page == 1:
+        try:
+            own = await _bss_sets(query=(query or "")[:100], mode=mode)
+        except BanchoUnavailable:
+            pass
+        shown = {
+            "leaderboard": ("ranked", "approved", "loved", "qualified"),
+            "ranked": ("ranked", "approved"),
+            "wip": ("pending",),
+        }.get(category, (category,))
+        # without a query the browser opens on ranked maps; the few uploaded
+        # here are shown whatever their status, or nobody would find them
+        if category != "any" and (query or category != "leaderboard"):
+            own = [entry for entry in own if entry["status"] in shown]
+
     found = await _mirror(f"{MIRRORS[0]}/search", **params)
     if not isinstance(found, list):
-        return nothing
+        return {**nothing, "beatmapsets": own, "total": len(own)}
     more = len(found) == PAGE_SIZE
     return {
-        "beatmapsets": found,
+        "beatmapsets": own + found,
         "cursor": {"page": page + 1} if more else None,
-        "total": params["offset"] + len(found) + (PAGE_SIZE if more else 0),
+        "total": len(own) + params["offset"] + len(found) + (PAGE_SIZE if more else 0),
     }
+
+
+def download_url(set_id: int, no_video: bool) -> str:
+    """The address stable downloads from: mirrors, cache and sets uploaded here."""
+    return f"{get_settings().map_download_url.rstrip('/')}/{set_id}{'n' if no_video else ''}"

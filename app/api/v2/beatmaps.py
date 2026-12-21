@@ -1,22 +1,24 @@
 """Beatmap and beatmapset endpoints."""
 
-from __future__ import annotations
+from datetime import UTC
+from datetime import datetime
 
 from fastapi import APIRouter
 from fastapi import Form
 from fastapi import HTTPException
+from fastapi import Path
 from fastapi import Query
 from fastapi import status
 from fastapi.responses import JSONResponse
-from fastapi.responses import StreamingResponse
+from fastapi.responses import RedirectResponse
 
 from app.api.deps import ActiveUser
 from app.api.deps import DbSession
 from app.api.v2.schemas import ScoreTokenResponse
 from app.core.config import get_settings
-from app.models.score import ScoreToken
+from app.models.score import PlayToken
+from app.services import bancho_data
 from app.services import maps
-from app.services.beatmaps import BeatmapService
 
 router = APIRouter()
 
@@ -74,19 +76,11 @@ async def get_beatmapset(beatmapset_id: int) -> dict:
 
 @router.get("/beatmapsets/{beatmapset_id}/download")
 async def download_beatmapset(
-    beatmapset_id: int,
-    noVideo: int = Query(0, alias="noVideo"),
-) -> StreamingResponse:
-    """Download a beatmapset as .osz file."""
-    service = BeatmapService()
-
-    return StreamingResponse(
-        service.download_beatmapset(beatmapset_id, no_video=bool(noVideo)),
-        media_type="application/x-osu-beatmap-archive",
-        headers={
-            "Content-Disposition": f'attachment; filename="{beatmapset_id}.osz"',
-        },
-    )
+    beatmapset_id: int = Path(ge=1, le=2_147_483_647),
+    no_video: int = Query(0, alias="noVideo"),
+) -> RedirectResponse:
+    """The client follows the redirect, so download limits count per player."""
+    return RedirectResponse(maps.download_url(beatmapset_id, bool(no_video)), status_code=302)
 
 
 @router.post("/beatmaps/{beatmap_id}/solo/scores", response_model=ScoreTokenResponse)
@@ -94,53 +88,30 @@ async def create_score_token(
     db: DbSession,
     user: ActiveUser,
     beatmap_id: int,
-    beatmap_hash: str = Form(...),
-    ruleset_id: int = Form(0),
-    version_hash: str = Form(None),  # Client sends this but we don't use it currently
-) -> ScoreTokenResponse:
-    """Request a score token for score submission.
-
-    Fetches beatmap from mirror if not in local database.
-    Validates beatmap_hash but doesn't store it (matches official behavior).
-    """
+    beatmap_hash: str = Form(..., pattern="^[0-9a-f]{32}$"),
+    ruleset_id: int = Form(0, ge=0, le=3),
+) -> ScoreTokenResponse | JSONResponse:
+    """The client asks for this right before a play; no token, no score."""
     if not get_settings().scores_enabled:
         return JSONResponse(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             content={"error": "TSG does not save scores from lazer yet"},
         )
 
-    service = BeatmapService(db)
-
-    try:
-        # Verify beatmap exists (fetches from mirror if needed)
-        beatmap = await service.get_beatmap(beatmap_id)
-
-        if not beatmap:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Beatmap not found",
-            )
-
-        # Validate beatmap hash (official does this but doesn't store it)
-        if beatmap.checksum and beatmap.checksum != beatmap_hash:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Beatmap hash mismatch",
-            )
-
-        # Create score token (no expires_at - official tokens don't expire)
-        token = ScoreToken(
-            user_id=user.id,
-            beatmap_id=beatmap_id,
-            ruleset_id=ruleset_id,
-            build_id=None,  # Could be set from version_hash lookup
+    found = await maps.lookup(checksum=beatmap_hash)
+    if found is None:
+        # adds a map nobody has played here before
+        found = await bancho_data.map_file(beatmap_hash)
+    if found is None or found["id"] != beatmap_id:
+        return JSONResponse(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={"error": "invalid or missing beatmap_hash"},  # the client translates it
         )
-        db.add(token)
-        await db.flush()
 
-        return ScoreTokenResponse(
-            id=token.id,
-            created_at=token.created_at,
-        )
-    finally:
-        await service.close()
+    token = PlayToken(
+        user_id=user.id, beatmap_id=beatmap_id, beatmap_md5=beatmap_hash,
+        ruleset_id=ruleset_id, created_at=datetime.now(UTC),
+    )
+    db.add(token)
+    await db.flush()
+    return ScoreTokenResponse(id=token.id, created_at=token.created_at)

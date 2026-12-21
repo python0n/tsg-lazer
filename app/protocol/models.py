@@ -13,9 +13,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from dataclasses import field
+from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 from typing import Any
+
+import msgpack
 
 from app.protocol.enums import HIT_RESULT_FROM_NAME
 from app.protocol.enums import HIT_RESULT_NAMES
@@ -197,9 +200,10 @@ class FrameHeader:
     """Header for replay frame bundle.
 
     MessagePack format: [total_score, accuracy, combo, max_combo, statistics,
-    score_processor_statistics, received_time, mods]
+    score_processor_statistics, received_time, mods, total_score_without_mods, pauses]
     Keys: [0] TotalScore, [1] Accuracy, [2] Combo, [3] MaxCombo, [4] Statistics,
-          [5] ScoreProcessorStatistics, [6] ReceivedTime, [7] Mods
+          [5] ScoreProcessorStatistics, [6] ReceivedTime, [7] Mods,
+          [8] TotalScoreWithoutMods, [9] Pauses
     """
 
     total_score: int = 0
@@ -210,13 +214,12 @@ class FrameHeader:
     score_processor_statistics: ScoreProcessorStatistics = field(default_factory=ScoreProcessorStatistics)
     received_time: datetime | None = None
     mods: list[APIMod] | None = None  # Nullable for backwards compatibility
+    total_score_without_mods: int | None = None
+    pauses: list[int] | None = None
 
     def to_msgpack(self) -> list:
         """Serialize to MessagePack array format."""
-        # Format received_time as ISO string or use current time
-        received_time_str = (
-            self.received_time.isoformat() if self.received_time else datetime.utcnow().isoformat()
-        )
+        received = self.received_time or datetime.now(UTC)
         return [
             self.total_score,  # Key 0
             self.accuracy,  # Key 1
@@ -224,8 +227,11 @@ class FrameHeader:
             self.max_combo,  # Key 3
             _stats_to_msgpack(self.statistics),  # Key 4
             self.score_processor_statistics.to_msgpack(),  # Key 5
-            received_time_str,  # Key 6
+            # DateTimeOffset of the client: a timestamp and the offset in minutes
+            [msgpack.Timestamp.from_datetime(received), 0],  # Key 6
             [m.to_msgpack() for m in self.mods] if self.mods is not None else None,  # Key 7
+            self.total_score_without_mods,  # Key 8
+            self.pauses,  # Key 9
         ]
 
     @classmethod
@@ -244,6 +250,8 @@ class FrameHeader:
                 score_processor_statistics=ScoreProcessorStatistics.from_msgpack(sps_data),
                 received_time=None,  # Will be set by server
                 mods=APIMod.from_list(mods_data) if mods_data is not None else None,
+                total_score_without_mods=data[8] if len(data) > 8 else None,
+                pauses=data[9] if len(data) > 9 else None,
             )
         stats_data = data.get("statistics") or {}
         sps_data = data.get("scoreProcessorStatistics") or data.get("score_processor_statistics")

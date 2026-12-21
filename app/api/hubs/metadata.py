@@ -179,7 +179,7 @@ async def metadata_websocket(websocket: WebSocket) -> None:
             """Refresh presence TTL on ping."""
             await hub_state.refresh_presence_ttl(conn.user_id)
 
-        async def handle_message(parsed: dict) -> None:
+        async def handle_message(parsed: dict) -> bool | None:
             target = parsed.get("target", "")
             args = parsed.get("arguments", [])
             invocation_id = parsed.get("invocationId")
@@ -231,6 +231,7 @@ async def metadata_websocket(websocket: WebSocket) -> None:
                     last_processed_queue_id=last_queue_id,
                 )
                 await send_completion(websocket, conn.use_messagepack, invocation_id, updates)
+                return True
 
         # Run message loop
         await run_message_loop(websocket, conn.use_messagepack, handle_message, on_ping=on_ping)

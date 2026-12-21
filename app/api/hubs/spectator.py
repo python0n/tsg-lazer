@@ -9,6 +9,7 @@ This hub handles:
 import logging
 from dataclasses import dataclass
 from dataclasses import field
+from dataclasses import replace
 
 from fastapi import APIRouter
 from fastapi import Request
@@ -23,9 +24,11 @@ from app.api.hubs.base import handle_handshake
 from app.api.hubs.base import negotiate
 from app.api.hubs.base import run_message_loop
 from app.api.hubs.base import send_invocation
+from app.protocol.enums import SpectatedUserState
 from app.protocol.models import FrameDataBundle
 from app.protocol.models import SpectatorState
 from app.protocol.models import SpectatorUser
+from app.services import replays
 from app.services.hub_state import get_hub_state_service
 
 logger = logging.getLogger(__name__)
@@ -153,11 +156,12 @@ async def spectator_websocket(websocket: WebSocket) -> None:
             args = parsed.get("arguments", [])
             logger.debug(f"Spectator hub: {target}({len(args)} args)")
 
-            if target == "BeginPlaySession":
+            if target in ("BeginPlaySession", "BeginPlaySessionV2"):
                 score_token = args[0] if args else None
                 state_data = args[1] if len(args) > 1 else {}
                 current_state = SpectatorState.from_msgpack(state_data)
                 conn.is_playing = True
+                replays.begin(conn.user_id, score_token, current_state)
 
                 await hub_state.set_playing(conn.user_id, current_state, score_token)
                 await _broadcast_to_watchers(
@@ -167,18 +171,30 @@ async def spectator_websocket(websocket: WebSocket) -> None:
                 )
                 logger.info(f"User {conn.user_id} began playing beatmap {current_state.beatmap_id}")
 
-            elif target == "SendFrameData":
-                frame_data = args[0] if args else {}
-                frame_bundle = FrameDataBundle.from_msgpack(frame_data)
+            elif target in ("SendFrameData", "SendFrameDataV2"):
+                # V2 puts the token of the play before the frames
+                token = args[0] if target.endswith("V2") else score_token
+                frame_bundle = FrameDataBundle.from_msgpack(args[-1])
+                replays.add(conn.user_id, token, frame_bundle)
                 await _broadcast_to_watchers(
                     conn.user_id,
                     "UserSentFrames",
                     [conn.user_id, frame_bundle.to_msgpack()],
                 )
 
-            elif target == "EndPlaySession":
-                state_data = args[0] if args else {}
-                final_state = SpectatorState.from_msgpack(state_data)
+            elif target in ("EndPlaySession", "EndPlaySessionV2"):
+                if target.endswith("V2"):
+                    # only the token and how the play ended
+                    token = args[0]
+                    final_state = replace(
+                        current_state or SpectatorState(), state=SpectatedUserState(args[1]),
+                    )
+                else:
+                    token = score_token
+                    final_state = SpectatorState.from_msgpack(args[0] if args else {})
+                replays.finish(conn.user_id, token)
+                if token != score_token:
+                    return  # the end of an earlier play, a new one is already going on
                 conn.is_playing = False
 
                 await hub_state.remove_playing(conn.user_id)

@@ -46,8 +46,14 @@ class Settings(BaseSettings):
     bancho_lazer_key: str = ""  # the same value as LAZER_API_KEY in bancho
     avatar_base_url: str = "https://a.example.com"
 
-    # Scores stay off until they are saved by bancho together with a replay
+    # Saving scores: bancho has to allow it too (LAZER_SCORES in its .env)
     scores_enabled: bool = False
+    # counts score v1 and builds .osr files with the code of the client (rules/)
+    rules_url: str = "http://tsg-lazer-rules:8080"
+
+    # maps, the same address stable downloads from (mirrors, cache and BSS sets)
+    map_download_url: str = "https://c.example.com/d"
+    bss_cover_url: str = "https://c.example.com/api/v1/bss/bg"
 
     # External URLs
     api_base_url: str = "https://taksiegra.ovh"

@@ -137,3 +137,23 @@ class ScoreToken(Base):
 
     # Relationships
     score: Mapped["Score | None"] = relationship("Score")
+
+
+class PlayToken(Base):
+    """Given out before a play, exchanged for a score after it.
+
+    Scores and maps belong to bancho, so there are no foreign keys here;
+    `ScoreToken` above is the old table that pointed at local copies.
+    """
+
+    __tablename__ = "play_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, index=True)
+    beatmap_id: Mapped[int] = mapped_column(Integer)
+    beatmap_md5: Mapped[str] = mapped_column(String(32))
+    ruleset_id: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # taken by a request that is saving the score right now or already has
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    score_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
