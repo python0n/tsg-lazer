@@ -25,7 +25,7 @@ async def test_health(client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_user_not_found(client: AsyncClient) -> None:
+async def test_get_user_not_found(client: AsyncClient, fake_data: list) -> None:
     """Test user endpoint with non-existent user."""
     response = await client.get("/api/v2/users/99999")
     assert response.status_code == 404

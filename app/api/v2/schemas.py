@@ -121,15 +121,15 @@ class BeatmapCompact(BaseModel):
 
     id: int
     beatmapset_id: int
-    version: str = Field(alias="difficulty_name", default="")
+    version: str = Field(validation_alias="difficulty_name", default="")
     mode: str = "osu"
     status: str = "pending"
     difficulty_rating: float = 0.0
     total_length: int = 0
     cs: float = 5.0
     ar: float = 5.0
-    accuracy: float = Field(alias="od", default=5.0)
-    drain: float = Field(alias="hp", default=5.0)
+    accuracy: float = Field(validation_alias="od", default=5.0)
+    drain: float = Field(validation_alias="hp", default=5.0)
     bpm: float = 0.0
     max_combo: int | None = None
     checksum: str | None = None

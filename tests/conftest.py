@@ -102,3 +102,59 @@ def fake_bancho(monkeypatch: pytest.MonkeyPatch) -> FakeBancho:
     ratelimit._hits.clear()
     monkeypatch.setattr(bancho, "_post", fake.post)
     return fake
+
+
+_STATS = {
+    "tscore": 11119710748, "rscore": 4737888745, "pp": 5635, "plays": 7140, "playtime": 443882,
+    "acc": 97.207, "max_combo": 3852, "total_hits": 1836110, "replay_views": 5, "xh_count": 0,
+    "x_count": 5, "sh_count": 5, "s_count": 101, "a_count": 475,
+}
+SCORE = {
+    "id": 19976, "userid": 3, "score": 1116222, "pp": 398.813, "acc": 98.384, "max_combo": 235,
+    "mods": 64 | 512 | 8, "n300": 161, "n100": 4, "n50": 0, "nmiss": 0, "ngeki": 37, "nkatu": 3,
+    "grade": "SH", "status": 2, "mode": 0, "play_time": "2026-05-17T15:37:08",
+    "time_elapsed": 32966, "perfect": 1, "map_status": 2,
+}
+MAP = {
+    "map_id": 5286388, "set_id": 2390209, "md5": "9" * 32, "artist": "A", "title": "T",
+    "version": "Expert", "creator": "Mita", "last_update": "2025-10-13T23:51:57",
+    "total_length": 53, "map_max_combo": 235, "plays": 67, "passes": 19, "map_mode": 0,
+    "bpm": 178.0, "cs": 3.4, "od": 8.8, "ar": 9.1, "hp": 4.5, "diff": 5.204,
+}
+
+
+@pytest.fixture
+def fake_data(monkeypatch: pytest.MonkeyPatch, fake_bancho: FakeBancho) -> list:
+    """Answers of the reading endpoints of bancho; returns the list of requests."""
+    from app.services import bancho_data
+
+    calls: list = []
+    bancho_data._players.clear()
+    bancho_data._counts.clear()
+
+    async def request(method: str, path: str, **kwargs) -> dict | None:
+        args = kwargs.get("params") or kwargs.get("json")
+        calls.append((path, args))
+        if path.endswith("get_player_info"):
+            if args.get("id", 3) != 3 or args.get("name", "Player One") != "Player One":
+                return None
+            info = {
+                "id": 3, "name": "Player One", "priv": 3, "country": "pl", "preferred_mode": 0,
+                "creation_time": 1766623489, "latest_activity": 1797887319,
+            }
+            stats = {str(m): {**_STATS, "rank": 4, "country_rank": 4} for m in range(4)}
+            return {"player": {"info": info, "stats": stats}}
+        if path.endswith("get_leaderboard"):
+            row = {**_STATS, "player_id": 3, "name": "Player One", "country": "pl"}
+            return {"leaderboard": [row]}
+        if path.endswith("player_scores"):
+            return {"scores": [{**SCORE, **MAP}]}
+        if path.endswith("map_scores"):
+            row = {**SCORE, "name": "Player One", "country": "pl"}
+            return {"count": 1, "scores": [row], "own": {"position": 1, "score": row}}
+        if path.endswith("profile_counts"):
+            return {"counts": {"best": 830}, "months": [{"month": "2026-12-01", "plays": 256}]}
+        return None
+
+    monkeypatch.setattr(bancho_data, "_request", request)
+    return calls

@@ -17,7 +17,6 @@ from app.api.deps import DbSession
 from fastapi.responses import JSONResponse
 from app.core.config import get_settings
 from app.api.v2.schemas import BeatmapCompact
-from app.api.v2.schemas import BeatmapResponse
 from app.api.v2.schemas import BeatmapsetCompact
 from app.api.v2.schemas import BeatmapsetResponse
 from app.api.v2.schemas import ScoreTokenResponse

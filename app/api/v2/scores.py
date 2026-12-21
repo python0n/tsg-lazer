@@ -9,14 +9,15 @@ from datetime import datetime
 from fastapi import APIRouter
 from fastapi import HTTPException
 from fastapi import Query
+from fastapi import Request
 from fastapi import status
 from sqlalchemy import and_
 from sqlalchemy import func
 from sqlalchemy import select
-from sqlalchemy.orm import selectinload
 
 from app.api.deps import ActiveUser
 from app.api.deps import DbSession
+from app.api.deps import OptionalUser
 from app.core.config import get_settings
 from app.api.hubs.spectator import send_user_score_processed
 from app.api.v2.schemas import BeatmapCompact
@@ -29,6 +30,7 @@ from app.models.score import Score
 from app.models.score import ScoreToken
 from app.models.user import GameMode
 from app.models.user import User
+from app.services import bancho_data
 from app.services.beatmaps import BeatmapService
 from app.usecases.osu_files import ensure_osu_file
 from app.usecases.performance import calculate_pp
@@ -116,112 +118,28 @@ def _score_to_response(
     )
 
 
-@router.get("/scores/{score_id}", response_model=ScoreResponse)
-async def get_score(db: DbSession, score_id: int) -> ScoreResponse:
-    """Get a score by ID."""
-    result = await db.execute(
-        select(Score)
-        .options(selectinload(Score.user), selectinload(Score.beatmap))
-        .where(Score.id == score_id),
-    )
-    score = result.scalar_one_or_none()
-
-    if not score:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Score not found",
-        )
-
-    # Calculate rank on leaderboard
-    rank_global = None
-    if score.passed and score.ranked:
-        rank_result = await db.execute(
-            select(func.count(Score.id) + 1).where(
-                and_(
-                    Score.beatmap_id == score.beatmap_id,
-                    Score.passed.is_(True),
-                    Score.ranked.is_(True),
-                    Score.total_score > score.total_score,
-                ),
-            ),
-        )
-        rank_global = rank_result.scalar()
-
-    return _score_to_response(score, include_beatmap=True, rank_global=rank_global)
-
-
 @router.get("/beatmaps/{beatmap_id}/scores")
-async def get_beatmap_scores(
-    db: DbSession,
-    beatmap_id: int,
-    mode: str | None = Query(None),
-    mods: str | None = Query(None),
-    type: str = Query("global"),
-    limit: int = Query(50, ge=1, le=100),
-) -> dict:
-    """Get top scores on a beatmap."""
-    # Fetch beatmap from mirror if not in local database
-    service = BeatmapService(db)
-    try:
-        beatmap = await service.get_beatmap(beatmap_id)
-    finally:
-        await service.close()
-
-    if not beatmap:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Beatmap not found",
-        )
-
-    # One best score per user (highest total_score) — a real leaderboard
-    ranked_subq = (
-        select(
-            Score.id.label("id"),
-            func.row_number()
-            .over(
-                partition_by=Score.user_id,
-                order_by=(Score.total_score.desc(), Score.id.asc()),
-            )
-            .label("rn"),
-        )
-        .where(
-            and_(
-                Score.beatmap_id == beatmap_id,
-                Score.passed.is_(True),
-                Score.ranked.is_(True),
-            ),
-        )
-        .subquery()
-    )
-
-    query = (
-        select(Score)
-        .options(selectinload(Score.user))
-        .join(ranked_subq, ranked_subq.c.id == Score.id)
-        .where(ranked_subq.c.rn == 1)
-        .order_by(Score.total_score.desc())
-        .limit(limit)
-    )
-
-    result = await db.execute(query)
-    scores = result.scalars().all()
-
-    return {
-        "scores": [_score_to_response(s) for s in scores],
-    }
-
-
 @router.get("/beatmaps/{beatmap_id}/solo-scores")
-async def get_beatmap_solo_scores(
-    db: DbSession,
+async def get_beatmap_scores(
+    request: Request,
+    user: OptionalUser,
     beatmap_id: int,
     mode: str | None = Query(None),
-    mods: str | None = Query(None),
     type: str = Query("global"),
     limit: int = Query(50, ge=1, le=100),
 ) -> dict:
-    """Get top solo scores on a beatmap (new lazer format)."""
-    return await get_beatmap_scores(db, beatmap_id, mode, mods, type, limit)
+    """The leaderboard of a map, the same one players see in stable."""
+    if type not in ("global", "country"):
+        # friends and teams are not shared with bancho yet
+        return {"score_count": 0, "scores": [], "user_score": None}
+    return await bancho_data.map_scores(
+        beatmap_id,
+        bancho_data.ruleset_id(mode),
+        user,
+        limit=limit,
+        mod_names=request.query_params.getlist("mods[]"),
+        country_only=type == "country",
+    )
 
 
 @router.put("/beatmaps/{beatmap_id}/solo/scores/{token_id}", response_model=ScoreResponse)
@@ -365,106 +283,3 @@ async def submit_score(
     await send_user_score_processed(user.id, score.id)
 
     return _score_to_response(score, rank_global=rank_global)
-
-
-@router.get("/users/{user_id}/scores/{type}")
-async def get_user_scores(
-    db: DbSession,
-    user_id: int,
-    type: str,
-    mode: str | None = Query(None),
-    limit: int = Query(50, ge=1, le=100),
-    offset: int = Query(0, ge=0),
-) -> list[ScoreResponse]:
-    """Get a user's scores by type (best, recent, firsts)."""
-    # Verify user exists
-    result = await db.execute(select(User).where(User.id == user_id))
-    user = result.scalar_one_or_none()
-
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found",
-        )
-
-    # Optional game-mode filter (string -> ruleset id)
-    mode_map = {"osu": 0, "taiko": 1, "fruits": 2, "mania": 3}
-    ruleset_id = mode_map.get(mode) if mode else None
-
-    if type == "best":
-        # One best score per beatmap (highest pp), then ordered by pp desc.
-        conds = [
-            Score.user_id == user_id,
-            Score.passed.is_(True),
-            Score.ranked.is_(True),
-        ]
-        if ruleset_id is not None:
-            conds.append(Score.ruleset_id == ruleset_id)
-        rn = (
-            func.row_number()
-            .over(
-                partition_by=Score.beatmap_id,
-                order_by=(Score.pp.desc(), Score.id.asc()),
-            )
-            .label("rn")
-        )
-        best_subq = select(Score.id.label("id"), rn).where(and_(*conds)).subquery()
-        query = (
-            select(Score)
-            .options(selectinload(Score.beatmap))
-            .join(best_subq, and_(best_subq.c.id == Score.id, best_subq.c.rn == 1))
-            .order_by(Score.pp.is_(None), Score.pp.desc())
-        )
-    elif type == "recent":
-        query = (
-            select(Score)
-            .options(selectinload(Score.beatmap))
-            .where(Score.user_id == user_id)
-            .order_by(Score.ended_at.desc())
-        )
-        if ruleset_id is not None:
-            query = query.where(Score.ruleset_id == ruleset_id)
-    elif type == "firsts":
-        # Beatmaps where THIS user holds the #1 score (highest total_score across
-        # all users). Per beatmap, rank every passed+ranked score by total_score;
-        # the rn==1 row is the map's #1 — keep those owned by this user.
-        first_conds = [Score.passed.is_(True), Score.ranked.is_(True)]
-        if ruleset_id is not None:
-            first_conds.append(Score.ruleset_id == ruleset_id)
-        top_subq = (
-            select(
-                Score.id.label("id"),
-                Score.user_id.label("user_id"),
-                func.row_number()
-                .over(
-                    partition_by=Score.beatmap_id,
-                    order_by=(Score.total_score.desc(), Score.id.asc()),
-                )
-                .label("rn"),
-            )
-            .where(and_(*first_conds))
-            .subquery()
-        )
-        query = (
-            select(Score)
-            .options(selectinload(Score.beatmap))
-            .join(top_subq, top_subq.c.id == Score.id)
-            .where(and_(top_subq.c.rn == 1, top_subq.c.user_id == user_id))
-            .order_by(Score.pp.is_(None), Score.pp.desc())
-        )
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid score type: {type}",
-        )
-
-    query = query.offset(offset).limit(limit)
-
-    result = await db.execute(query)
-    scores = result.scalars().all()
-
-    # Attach user to scores for response
-    for score in scores:
-        score.user = user
-
-    return [_score_to_response(s, include_beatmap=True) for s in scores]

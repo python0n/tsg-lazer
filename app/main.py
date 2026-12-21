@@ -162,6 +162,11 @@ async def get_news() -> dict:
     }
 
 
+@app.exception_handler(bancho.BanchoUnavailable)
+async def bancho_unavailable(request: Request, exc: bancho.BanchoUnavailable) -> JSONResponse:
+    return JSONResponse(status_code=503, content={"error": "TSG is not responding, try again later"})
+
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """Global exception handler."""

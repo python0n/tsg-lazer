@@ -24,7 +24,7 @@ def _auth(token):
     return {"Authorization": f"Bearer {token}"}
 
 
-async def test_login_keeps_bancho_id(client, db_session, fake_bancho):
+async def test_login_keeps_bancho_id(client, db_session, fake_data):
     r = await _login(client)
     assert r.status_code == 200
     me = await client.get("/api/v2/me", headers=_auth(r.json()["access_token"]))
