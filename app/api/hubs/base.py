@@ -34,6 +34,10 @@ logger = logging.getLogger(__name__)
 # SignalR protocol constants
 SIGNALR_RECORD_SEPARATOR = "\x1e"
 
+# The client hangs up after 30 s without anything from the server, no matter how
+# much it sends itself (during a play it sends frames all the time)
+PING_INTERVAL = 10.0
+
 
 @dataclass
 class SignalRConnection:
@@ -209,7 +213,31 @@ async def _handle(websocket: WebSocket, use_messagepack: bool, message_handler, 
         await websocket.send_text(json.dumps(message) + SIGNALR_RECORD_SEPARATOR)
 
 
+async def _keep_alive(websocket: WebSocket, use_messagepack: bool) -> None:
+    while True:
+        await asyncio.sleep(PING_INTERVAL)
+        try:
+            await send_ping(websocket, use_messagepack)
+        except Exception:
+            return  # closed; the message loop notices it by itself
+
+
 async def run_message_loop(
+    websocket: WebSocket,
+    use_messagepack: bool,
+    message_handler,
+    timeout: float = 30.0,
+    on_ping=None,
+) -> None:
+    """Handle messages until the client leaves, and keep the connection alive."""
+    pings = asyncio.create_task(_keep_alive(websocket, use_messagepack))
+    try:
+        await _receive_messages(websocket, use_messagepack, message_handler, timeout, on_ping)
+    finally:
+        pings.cancel()
+
+
+async def _receive_messages(
     websocket: WebSocket,
     use_messagepack: bool,
     message_handler,

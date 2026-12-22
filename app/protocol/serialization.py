@@ -6,6 +6,8 @@ MessagePack format compatible with the osu! client.
 
 from __future__ import annotations
 
+import logging
+import re
 from typing import Any
 from typing import Protocol
 from typing import TypeVar
@@ -20,6 +22,8 @@ class MessagePackSerializable(Protocol):
 
 
 T = TypeVar("T")
+
+logger = logging.getLogger(__name__)
 
 
 def serialize_argument(arg: Any) -> Any:
@@ -96,6 +100,57 @@ def pack_ping() -> bytes:
     return _write_varint(len(packed)) + packed
 
 
+_ACRONYM = re.compile(r"[0-9A-Z]{2,3}\Z")
+
+
+def _is_array(byte: int) -> bool:
+    return 0x90 <= byte <= 0x9F or byte in (0xDC, 0xDD)
+
+
+def _is_map(byte: int) -> bool:
+    return 0x80 <= byte <= 0x8F or byte in (0xDE, 0xDF)
+
+
+def _unpack(data: bytes) -> Any:
+    """One message, also when it has a mod with changed settings.
+
+    The client writes such settings as an array of N items followed by N keys
+    and N values, which is not valid MessagePack (ModSettingsDictionaryFormatter).
+    """
+    try:
+        return msgpack.unpackb(data, raw=False, strict_map_key=False)
+    except ValueError:  # what is left over after such an array
+        pass
+
+    unpacker = msgpack.Unpacker(raw=False, strict_map_key=False)
+    unpacker.feed(data)
+
+    def pairs(count: int) -> dict:
+        result = {}
+        for _ in range(count):
+            key = read()
+            result[key] = read()
+        return result
+
+    def read() -> Any:
+        byte = data[unpacker.tell()]
+        if _is_map(byte):
+            return pairs(unpacker.read_map_header())
+        if not _is_array(byte):
+            return unpacker.unpack()
+        items: list = []
+        count = unpacker.read_array_header()
+        for i in range(count):
+            is_settings = (
+                count == 2 and i == 1 and isinstance(items[0], str)
+                and _ACRONYM.match(items[0]) and _is_array(data[unpacker.tell()])
+            )
+            items.append(pairs(unpacker.read_array_header()) if is_settings else read())
+        return items
+
+    return read()
+
+
 def unpack_messages(data: bytes) -> list[dict[str, Any]]:
     """Unpack SignalR MessagePack protocol messages.
 
@@ -121,7 +176,7 @@ def unpack_messages(data: bytes) -> list[dict[str, Any]]:
             msg_data = data[offset:offset + msg_len]
             offset += msg_len
 
-            unpacked = msgpack.unpackb(msg_data, raw=False, strict_map_key=False)
+            unpacked = _unpack(msg_data)
             if isinstance(unpacked, list) and len(unpacked) > 0:
                 msg_type = unpacked[0]
                 msg: dict[str, Any] = {"type": msg_type}
@@ -135,6 +190,8 @@ def unpack_messages(data: bytes) -> list[dict[str, Any]]:
                 messages.append(msg)
 
         except Exception:
+            # nothing after it in this packet can be trusted
+            logger.exception("message of %d bytes could not be read", len(data))
             break
 
     return messages

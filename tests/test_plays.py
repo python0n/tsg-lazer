@@ -97,6 +97,67 @@ def test_void_completion():
     assert unpack_messages(done)[0]["type"] == 3
 
 
+def test_mod_with_changed_settings_is_read():
+    # as the client writes it: an array of 2, then 2 keys and 2 values
+    def pack(value):
+        return msgpack.packb(value)
+
+    settings = b"\x92" + b"".join(map(pack, ("circle_size", 4.5, "extended", True)))
+    mods = b"\x92" + b"\x92" + pack("HD") + b"\x90" + b"\x92" + pack("DA") + settings
+    state = b"\x95" + pack(MAP_ID) + pack(0) + mods + pack(1) + pack({3: 10})
+    message = b"\x95" + pack(1) + pack({}) + pack("1") + pack("BeginPlaySessionV2")
+    message += b"\x92" + pack(7) + state
+    after = pack([6])
+    data = b"".join(bytes([len(part)]) + part for part in (message, after))
+
+    first, second = unpack_messages(data)
+    assert second["type"] == 6
+    token, read = first["arguments"]
+    assert token == 7
+    parsed = SpectatorState.from_msgpack(read)
+    assert [mod.acronym for mod in parsed.mods] == ["HD", "DA"]
+    assert parsed.mods[1].settings == {"circle_size": 4.5, "extended": True}
+    assert parsed.maximum_statistics
+
+
+async def test_server_pings_while_the_client_only_sends(monkeypatch):
+    import asyncio
+
+    from app.api.hubs import base
+
+    monkeypatch.setattr(base, "PING_INTERVAL", 0.05)
+
+    class Socket:
+        def __init__(self) -> None:
+            self.left, self.sent = 40, []
+
+        async def receive(self):
+            await asyncio.sleep(0.01)
+            self.left -= 1
+            if not self.left:
+                return {"type": "websocket.disconnect"}
+            frame = msgpack.packb([1, {}, None, "SendFrameDataV2", []])
+            return {"type": "websocket.receive", "bytes": bytes([len(frame)]) + frame}
+
+        async def send_bytes(self, data):
+            self.sent.append(data)
+
+    async def handler(parsed):
+        return None
+
+    socket = Socket()
+    await base.run_message_loop(socket, True, handler)
+    assert len(socket.sent) >= 4
+    assert unpack_messages(socket.sent[0])[0]["type"] == 6
+
+
+def test_lost_connection_is_noted():
+    replays.begin(3, 7, _state())
+    for time, hits in ((200, 1), (400, 2), (3800, 12), (4000, 13), (9000, 13)):
+        replays.add(3, 7, _bundle(time, hits))
+    assert submission.lost_parts(replays._recordings[3, 7]) == 1
+
+
 # --- the whole way --------------------------------------------------------
 
 

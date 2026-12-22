@@ -77,7 +77,9 @@ class APIMod:
 
     def to_msgpack(self) -> list:
         """Serialize to MessagePack array format."""
-        return [self.acronym, self.settings]
+        # the client reads settings as an array in a format of its own, so only
+        # the lack of them can be sent; spectators see such a mod with defaults
+        return [self.acronym, []]
 
     @classmethod
     def from_msgpack(cls, data: list | dict) -> APIMod:

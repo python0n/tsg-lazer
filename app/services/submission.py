@@ -52,6 +52,18 @@ def played_seconds(frames: list[list[float | None]], mods: set[str]) -> float:
     return sum(step for step in steps if 0 < step < 500) / 1000 / rate
 
 
+def lost_parts(recording: replays.Recording) -> int:
+    """How many times the connection was lost during the play, with hits missing in the replay."""
+    def hits(packet: dict) -> int:
+        return sum(packet["statistics"].get(name, 0) for name in replays.MAIN_RESULTS)
+
+    packets = recording.packets
+    return sum(
+        after["time"] - before["time"] > 1500 and hits(after) > hits(before) + 1
+        for before, after in zip(packets, packets[1:], strict=False)
+    )
+
+
 def _check_play(
     token: PlayToken, sent: ScoreSubmissionRequest, recording: replays.Recording, now: datetime,
 ) -> float:
@@ -114,6 +126,7 @@ async def save(user: User, token: PlayToken, sent: ScoreSubmissionRequest) -> di
         raise Refused(converted["refused"])
 
     if not get_settings().scores_enabled:
+        converted["lost_parts"] = lost_parts(recording)
         _keep_test(token.id, play, converted)
         raise Refused(
             f"TEST, nothing was saved. Score as in stable: {converted['score']:,}, "
@@ -148,6 +161,7 @@ async def save(user: User, token: PlayToken, sent: ScoreSubmissionRequest) -> di
                 "statistics": sent.statistics,
                 "maximum_statistics": sent.maximum_statistics,
                 "guessed": converted["guessed"],
+                "lost_parts": lost_parts(recording),
             },
         },
     )
