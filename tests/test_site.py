@@ -156,11 +156,15 @@ async def test_favourites(client, fake_data, website, monkeypatch):
     assert (await client.get("/api/v2/beatmapsets/7", headers=headers)).json()["has_favourited"]
     assert not (await client.get("/api/v2/beatmapsets/7")).json()["has_favourited"]
     (one,) = (await client.get("/api/v2/users/3/beatmapsets/favourite")).json()
-    assert one["id"] == 7
+    assert one["id"] == 7 and not one["has_favourited"]
+    (one,) = (await client.get("/api/v2/users/3/beatmapsets/favourite", headers=headers)).json()
+    assert one["has_favourited"]
     url = "/api/v2/beatmapsets/search?s=favourites"
     assert (await client.get(url)).json()["total"] == 0
     assert (await client.get(url + "&q=a&m=0", headers=headers)).json()["total"] == 1
     assert (await client.get(url + "&q=nope", headers=headers)).json()["total"] == 0
+    (one,) = (await client.get(url, headers=headers)).json()["beatmapsets"]
+    assert one["has_favourited"]
 
     async def change(set_id: int, action: str) -> int:
         r = await client.post(

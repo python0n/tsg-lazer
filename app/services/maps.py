@@ -188,11 +188,18 @@ async def many(set_ids: list[int]) -> list[dict]:
     return [found for found in await asyncio.gather(*map(one, set_ids)) if found is not None]
 
 
-async def of_player(user_id: int, section: str, limit: int, offset: int) -> list[dict]:
-    """Favourites or maps uploaded here, for a profile."""
+async def of_player(
+    user_id: int, section: str, limit: int, offset: int, viewer_id: int | None = None,
+) -> list[dict]:
+    """Favourites or maps uploaded here, for a profile. Hearts are those of the viewer."""
+    liked = set(await bancho_data.favourites(viewer_id)) if viewer_id else set()
+    found = await _of_player(user_id, section, limit, offset)
+    return [{**entry, "has_favourited": entry["id"] in liked} for entry in found]
+
+
+async def _of_player(user_id: int, section: str, limit: int, offset: int) -> list[dict]:
     if section == "favourite":
-        found = (await bancho_data.favourites(user_id))[offset : offset + limit]
-        return [{**entry, "has_favourited": False} for entry in await many(found)]
+        return await many((await bancho_data.favourites(user_id))[offset : offset + limit])
     wanted = bancho_data.MAP_SECTIONS.get(section)
     if wanted is None:
         return []

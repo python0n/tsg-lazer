@@ -79,7 +79,16 @@ async def search_beatmapsets(
     sort: str = Query("relevance_desc"),
     page: int = Query(1, alias="cursor[page]", ge=1, le=1000),
 ) -> dict:
-    return await maps.search(q, m, s, sort, page, user.id if user else None)
+    found = await maps.search(q, m, s, sort, page, user.id if user else None)
+    if user is None:
+        return found
+    liked = set(await bancho_data.favourites(user.id))
+    return {
+        **found,
+        "beatmapsets": [
+            {**entry, "has_favourited": entry["id"] in liked} for entry in found["beatmapsets"]
+        ],
+    }
 
 
 @router.get("/beatmapsets/lookup")

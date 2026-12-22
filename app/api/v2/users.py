@@ -12,6 +12,7 @@ from fastapi import Request
 from fastapi import status
 
 from app.api.deps import DbSession
+from app.api.deps import OptionalUser
 from app.models.user import User
 from app.services import bancho_data as data
 from app.services import maps
@@ -94,6 +95,7 @@ async def get_most_played(
 
 @router.get("/users/{user_id}/beatmapsets/{section}")
 async def get_user_beatmapsets(
+    viewer: OptionalUser,
     user_id: int,
     section: str,
     limit: int = Query(50, ge=1, le=100),
@@ -101,7 +103,7 @@ async def get_user_beatmapsets(
 ) -> list[dict]:
     if await data.profile(user_id) is None:
         raise NOT_FOUND
-    return await maps.of_player(user_id, section, limit, offset)
+    return await maps.of_player(user_id, section, limit, offset, viewer.id if viewer else None)
 
 
 @router.get("/users/{user_id}/{kind}/{section}", include_in_schema=False)
