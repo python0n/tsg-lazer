@@ -70,3 +70,66 @@ def test_level():
     assert bancho_data.level(0)["current"] == 1
     assert bancho_data.level(26_931_190_830)["current"] == 100
     assert bancho_data.level(126_931_190_826)["current"] == 101
+
+
+async def _login(client) -> dict:
+    from app.core.config import get_settings
+
+    s = get_settings()
+    r = await client.post("/oauth/token", data={
+        "grant_type": "password", "username": "Player One", "password": "secret", "scope": "*",
+        "client_id": s.oauth_client_id, "client_secret": s.oauth_client_secret,
+    })
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+
+async def test_rank_history(client, fake_data):
+    user = (await client.get("/api/v2/users/3/osu?key=id")).json()
+    ranks = user["rank_history"]["data"]
+    assert len(ranks) == 90 and ranks[88:] == [5, 4]  # today is the current rank
+    assert user["statistics"]["rank_history"]["data"] == ranks
+    assert user["follower_count"] == 7
+
+
+async def test_friends(client, fake_data):
+    assert (await client.get("/api/v2/friends")).status_code == 401
+    headers = await _login(client)
+    (friend,) = (await client.get("/api/v2/friends", headers=headers)).json()
+    assert friend["target_id"] == 3 and friend["mutual"] and friend["relation_type"] == "friend"
+    assert friend["target"]["username"] == "Player One"
+
+    async def add(target: int):
+        return await client.post(f"/api/v2/friends?target={target}", headers=headers)
+
+    assert (await add(3)).status_code == 422  # yourself
+    assert (await add(99)).status_code == 404
+    assert ("/v1/lazer/friend", {"user_id": 3, "friend_id": 99, "add": True}) in fake_data
+    assert (await client.delete("/api/v2/friends/99", headers=headers)).status_code == 200
+    assert fake_data[-1][1]["add"] is False
+
+
+async def test_friend_leaderboard(client, fake_data):
+    url = "/api/v2/beatmaps/1/scores?mode=osu&type=friend"
+    assert (await client.get(url)).json()["score_count"] == 0  # not logged in
+    r = (await client.get(url, headers=await _login(client))).json()
+    assert r["score_count"] == 1
+    assert fake_data[-1][1]["friends"] and fake_data[-1][1]["user_id"] == 3
+
+
+async def test_replay_download(client, fake_data, monkeypatch, tmp_path):
+    from app.core.config import get_settings
+
+    async def replay(score_id: int, viewer_id: int) -> bytes | None:
+        return b"stable" if score_id in (5, 6) else None
+
+    monkeypatch.setattr(bancho_data, "replay", replay)
+    monkeypatch.setattr(get_settings(), "replays_path", str(tmp_path))
+    text = b"\x0b\x02ab"
+    head = b"\x00" + bytes(4) + text * 3 + bytes(23) + b"\x00" + bytes(8) + b"\x03\0\0\0abc"
+    (tmp_path / "6.osr").write_bytes(head + b"\xff" * 8 + b"rest")
+
+    assert (await client.get("/api/v2/scores/5/download")).status_code == 401
+    headers = await _login(client)
+    got = [await client.get(f"/api/v2/scores/{i}/download", headers=headers) for i in (4, 5, 6)]
+    assert got[0].status_code == 404 and got[1].content == b"stable"
+    assert got[2].content == head + (6).to_bytes(8, "little") + b"rest"

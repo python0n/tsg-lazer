@@ -33,7 +33,12 @@ async def get_current_user(user: CurrentUser, mode: str | None = None) -> dict:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     # the column has no zone, it is UTC and has to say so
     visit = (user.last_visit or datetime.now(UTC)).replace(tzinfo=UTC)
-    return profile | {"cover_url": user.cover_url, "last_visit": visit.isoformat()}
+    return profile | {
+        "cover_url": user.cover_url,
+        "last_visit": visit.isoformat(),
+        # opens the friend, country and mod leaderboards; stable has them open for everyone too
+        "is_supporter": True,
+    }
 
 
 # ---------------------------------------------------------------------------

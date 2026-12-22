@@ -30,6 +30,8 @@ PLAYER_CACHE_TTL = 15.0
 
 _players: dict[int, tuple[float, dict | None]] = {}
 _counts: dict[tuple[int, int], tuple[float, dict]] = {}
+# bancho has few connections to redis, a long friend list at once takes them all
+_player_requests = asyncio.Semaphore(3)
 
 
 def ruleset_id(name: str | None) -> int:
@@ -243,7 +245,7 @@ def score(row: dict, beatmap_id: int, *, user: dict | None = None) -> dict:
         "ranked": row["map_status"] in (2, 3),
         "preserve": True,
         "processed": True,
-        "has_replay": False,
+        "has_replay": row.get("has_replay", False),
         "mods": mods(row["mods"], row.get("lazer_mods")),
         "statistics": stats,
         "maximum_statistics": maximum,
@@ -258,10 +260,11 @@ def score(row: dict, beatmap_id: int, *, user: dict | None = None) -> dict:
 async def _player(user_id: int) -> dict | None:
     if user_id < 3:
         return None
-    cached = _players.get(user_id)
-    if cached is not None and cached[0] > time.monotonic():
-        return cached[1]
-    answer = await _v1("get_player_info", scope="all", id=user_id)
+    async with _player_requests:
+        cached = _players.get(user_id)
+        if cached is not None and cached[0] > time.monotonic():
+            return cached[1]
+        answer = await _v1("get_player_info", scope="all", id=user_id)
     player = answer["player"] if answer else None
     if len(_players) > 5000:
         _players.clear()
@@ -328,16 +331,66 @@ async def profile(user_id: int, mode: int | None = None, *, sections: bool = Fal
             "scores_recent_count": counts.get("recent", 0),
             "scores_pinned_count": counts.get("pinned", 0),
             "beatmap_playcounts_count": counts.get("most_played", 0),
+            "follower_count": extra.get("followers", 0),
             "monthly_playcounts": [
                 {"start_date": m["month"], "count": m["plays"]} for m in extra.get("months", [])
             ],
         }
+        ranks = extra.get("ranks") or []
+        if ranks and result["statistics"]:
+            # the website writes today's rank once a day
+            ranks = [*ranks[:-1], ranks[-1] or result["statistics"]["global_rank"] or 0]
+            history = {"mode": RULESETS[mode], "data": ranks}
+            result["rank_history"] = result["statistics"]["rank_history"] = history
     return result
 
 
 async def users(ids: list[int], mode: int | None = None) -> list[dict]:
     found = await asyncio.gather(*(profile(i, mode) for i in dict.fromkeys(ids)))
     return [user for user in found if user is not None]
+
+
+async def friends(user_id: int) -> list[dict]:
+    answer = await _lazer("friends", user_id=user_id)
+    return await _relations(answer.get("friends", []))
+
+
+async def _relations(rows: list[dict]) -> list[dict]:
+    found = {user["id"]: user for user in await users([row["id"] for row in rows])}
+    return [
+        {
+            "target_id": row["id"], "relation_type": "friend", "mutual": row["mutual"],
+            "target": found[row["id"]],
+        }
+        for row in rows if row["id"] in found
+    ]
+
+
+async def set_friend(user_id: int, friend_id: int, *, add: bool) -> dict | None:
+    """The new relation, None when there is no such player or after removing."""
+    answer = await _lazer("friend", user_id=user_id, friend_id=friend_id, add=add)
+    # the number of followers on the profile changed
+    for key in [key for key in _counts if key[0] == friend_id]:
+        del _counts[key]
+    rows = [row for row in answer.get("friends", []) if row["id"] == friend_id]
+    return (await _relations(rows) or [None])[0]
+
+
+async def replay(score_id: int, viewer_id: int) -> bytes | None:
+    """The .osr file of a score, None when there is nothing to watch."""
+    try:
+        response = await _get_client().post(
+            "/v1/lazer/replay", json={"score_id": score_id, "user_id": viewer_id},
+        )
+    except httpx.HTTPError as e:
+        logger.error("bancho unreachable: %r", e)
+        raise BanchoUnavailable from e
+    if response.status_code == 404:
+        return None
+    if response.status_code != 200:
+        logger.error("bancho answered %s for replay %s", response.status_code, score_id)
+        raise BanchoUnavailable
+    return response.content
 
 
 async def player_scores(user_id: int, mode: int, scope: str, limit: int, offset: int) -> list[dict]:
@@ -385,7 +438,7 @@ async def most_played(user_id: int, mode: int, limit: int, offset: int) -> list[
 
 async def map_scores(
     map_id: int, mode: int, viewer: Any, *, limit: int = 50,
-    mod_names: list[str] | None = None, country_only: bool = False,
+    mod_names: list[str] | None = None, country_only: bool = False, friends_only: bool = False,
 ) -> dict:
     wanted = None
     if mod_names:
@@ -402,6 +455,7 @@ async def map_scores(
         "map_id": map_id, "mode": mode, "limit": limit, "mods": wanted,
         "user_id": viewer.id if viewer else None,
         "country": viewer.country_acronym.lower() if viewer and country_only else None,
+        "friends": friends_only,
     }
     answer = await _lazer("map_scores", **payload)
 

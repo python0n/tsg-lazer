@@ -5,8 +5,10 @@ from datetime import UTC
 from datetime import datetime
 
 from fastapi import APIRouter
+from fastapi import HTTPException
 from fastapi import Query
 from fastapi import Request
+from fastapi import Response
 from fastapi import status
 from fastapi.responses import JSONResponse
 from sqlalchemy import update
@@ -19,6 +21,7 @@ from app.api.v2.schemas import ScoreSubmissionRequest
 from app.core.config import get_settings
 from app.models.score import PlayToken
 from app.services import bancho_data
+from app.services import replays
 from app.services import submission
 
 router = APIRouter()
@@ -37,8 +40,8 @@ async def get_beatmap_scores(
     limit: int = Query(50, ge=1, le=100),
 ) -> dict:
     """The leaderboard of a map, the same one players see in stable."""
-    if type not in ("global", "country"):
-        # friends and teams are not shared with bancho yet
+    if type not in ("global", "country", "friend") or (type == "friend" and user is None):
+        # there are no teams in bancho
         return {"score_count": 0, "scores": [], "user_score": None}
     return await bancho_data.map_scores(
         beatmap_id,
@@ -47,6 +50,21 @@ async def get_beatmap_scores(
         limit=limit,
         mod_names=request.query_params.getlist("mods[]"),
         country_only=type == "country",
+        friends_only=type == "friend",
+    )
+
+
+@router.get("/scores/{score_id}/download")
+async def download_replay(user: ActiveUser, score_id: int) -> Response:
+    """A replay to watch, from stable or lazer."""
+    if not 0 < score_id < 2**63:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Replay not found")
+    content = await replays.osr_file(score_id, user.id)
+    if content is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Replay not found")
+    return Response(
+        content, media_type="application/x-osu-replay",
+        headers={"Content-Disposition": f'attachment; filename="replay-{score_id}.osr"'},
     )
 
 

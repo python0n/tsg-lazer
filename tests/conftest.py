@@ -153,7 +153,13 @@ def fake_data(monkeypatch: pytest.MonkeyPatch, fake_bancho: FakeBancho) -> list:
             row = {**SCORE, "name": "Player One", "country": "pl"}
             return {"count": 1, "scores": [row], "own": {"position": 1, "score": row}}
         if path.endswith("profile_counts"):
-            return {"counts": {"best": 830}, "months": [{"month": "2026-12-01", "plays": 256}]}
+            return {
+                "counts": {"best": 830}, "months": [{"month": "2026-12-01", "plays": 256}],
+                "followers": 7, "ranks": [0] * 80 + [5] * 9 + [0],
+            }
+        if path.endswith(("/friends", "/friend")):
+            kept = args.get("add", True) and args.get("friend_id", 3) == 3
+            return {"friends": [{"id": 3, "mutual": True}] if kept else []}
         return None
 
     monkeypatch.setattr(bancho_data, "_request", request)

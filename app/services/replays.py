@@ -1,4 +1,4 @@
-"""Plays recorded from the frames the client streams while playing.
+"""Plays recorded from the frames the client streams while playing, and saved replays.
 
 Lazer does not send a replay file with a score: the frames go to the spectator
 hub during the play. They are kept in memory until the score arrives.
@@ -8,13 +8,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import struct
 import time
 from dataclasses import dataclass
 from dataclasses import field
+from pathlib import Path
 from typing import Any
 
+from app.core.config import get_settings
 from app.protocol.models import FrameDataBundle
 from app.protocol.models import SpectatorState
+from app.services import bancho_data
 
 logger = logging.getLogger(__name__)
 
@@ -143,3 +147,46 @@ async def wait_for(
             await asyncio.wait_for(recording.changed.wait(), left)
         except TimeoutError:
             pass
+
+
+# --- saved replays --------------------------------------------------------
+
+
+async def osr_file(score_id: int, viewer_id: int) -> bytes | None:
+    """A replay to watch; bancho decides whether it may be seen and counts the view."""
+    content = await bancho_data.replay(score_id, viewer_id)
+    if content is None:
+        return None
+    # of a play from lazer there is also the full file, with all its statistics
+    full = Path(get_settings().replays_path) / f"{score_id}.osr"
+    try:
+        return with_score_id(await asyncio.to_thread(full.read_bytes), score_id)
+    except FileNotFoundError:
+        return content
+    except (OSError, IndexError, struct.error) as e:
+        logger.error("full replay of score %s not readable: %r", score_id, e)
+        return content
+
+
+def with_score_id(osr: bytes, score_id: int) -> bytes:
+    """The file with the id of its score, by which the client finds it after the download."""
+
+    def after_string(position: int) -> int:
+        if osr[position] != 0x0B:
+            return position + 1
+        length = shift = 0
+        while True:
+            position += 1
+            length |= (osr[position] & 0x7F) << shift
+            shift += 7
+            if not osr[position] & 0x80:
+                return position + 1 + length
+
+    position = 1 + 4  # mode, version
+    for _ in range(3):  # map, player, hash of the replay
+        position = after_string(position)
+    position = after_string(position + 23)  # hits, score, combo, mods; then the life bar
+    (frames,) = struct.unpack_from("<i", osr, position + 8)  # after the date
+    position += 8 + 4 + frames
+    struct.unpack_from("<q", osr, position)  # there has to be an id to replace
+    return osr[:position] + struct.pack("<q", score_id) + osr[position + 8:]
