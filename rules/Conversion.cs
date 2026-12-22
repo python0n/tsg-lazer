@@ -1,5 +1,6 @@
 using Newtonsoft.Json;
 using osu.Game.Beatmaps;
+using osu.Game.Beatmaps.Legacy;
 using osu.Game.IO.Legacy;
 using osu.Game.Online.API;
 using osu.Game.Online.API.Requests.Responses;
@@ -51,6 +52,12 @@ public class ConversionResult
     /// <summary>Why the play cannot go to the rankings, null when it can.</summary>
     [JsonProperty("refused")] public string? Refused;
 
+    /// <summary>Whether all mods count. Plays with any others are saved too, without pp and leaderboards.</summary>
+    [JsonProperty("ranked")] public bool Ranked = true;
+
+    /// <summary>Speed of Double Time or Half Time when it is not the usual one.</summary>
+    [JsonProperty("speed")] public double? Speed;
+
     [JsonProperty("score")] public long Score;
     [JsonProperty("mods")] public int Mods;
     [JsonProperty("classic")] public bool Classic;
@@ -76,8 +83,8 @@ public class ConversionResult
 
 public static class Conversion
 {
-    // what exists in stable and counts there; everything else belongs to other modes
-    private static readonly HashSet<string> allowed = new HashSet<string>
+    // what exists in stable and counts there. the rest of lazer mods counts where the official server says so
+    private static readonly HashSet<string> stable = new HashSet<string>
     {
         "NF", "EZ", "HD", "HR", "SD", "PF", "DT", "NC", "HT", "FL", "SO", "TD", "RX", "AP", "CL",
         "FI", "MR", "1K", "2K", "3K", "4K", "5K", "6K", "7K", "8K", "9K",
@@ -86,6 +93,15 @@ public static class Conversion
     // cheats of the TSG client: played openly, saved in rankings of their own.
     // they change nothing in how a play is counted, so only the replay file knows about them
     private static readonly HashSet<string> cheats = new HashSet<string> { "AA", "RXC", "TW", "HDR", "FLR", "ARC" };
+
+    private static bool isRanked(Mod mod, int rulesetId) => mod switch
+    {
+        // any speed is fine, pp and score follow it
+        ModRateAdjust => true,
+        ModClassic => true,
+        ModMirror when rulesetId != 3 => false,
+        _ => mod.Ranked || (stable.Contains(mod.Acronym) && mod.UsesDefaultConfiguration),
+    };
 
     public static ConversionResult Convert(ConversionRequest request)
     {
@@ -101,10 +117,8 @@ public static class Conversion
         foreach (var apiMod in request.Mods.Where(m => !cheats.Contains(m.Acronym)))
         {
             var mod = apiMod.ToMod(ruleset);
-            if (mod is UnknownMod || !allowed.Contains(mod.Acronym) || (mod is ModMirror && request.RulesetId != 3))
-                return refuse($"mod {apiMod.Acronym} does not exist in stable");
-            if (!mod.UsesDefaultConfiguration)
-                return refuse($"mod {apiMod.Acronym} has changed settings");
+            if (mod is UnknownMod || !mod.UserPlayable || mod is ModScoreV2)
+                return refuse($"mod {apiMod.Acronym} cannot be used here");
             mods.Add(mod);
         }
 
@@ -123,13 +137,17 @@ public static class Conversion
             return refuse("no replay");
         if (!sameHits(last.Statistics, final))
             return refuse("the replay is not complete");
-        if (reconstruction.Gaps > 0)
+
+        // mods like Random or Target Practice change the map itself, and nothing here goes to a leaderboard
+        bool ranked = mods.All(m => isRanked(m, request.RulesetId));
+
+        if (ranked && reconstruction.Gaps > 0)
             return refuse("a part of the replay is missing");
-        if (reconstruction.Reversed > 0 || reconstruction.Surplus > 0)
+        if (ranked && (reconstruction.Reversed > 0 || reconstruction.Surplus > 0))
             return refuse("the replay does not match the map");
-        if (request.Passed && reconstruction.Missing > 0)
+        if (ranked && request.Passed && reconstruction.Missing > 0)
             return refuse("the replay does not cover the whole map");
-        if (request.MaxCombo > map.MaxCombo)
+        if (ranked && request.MaxCombo > map.MaxCombo)
             return refuse("the combo is higher than the map allows");
 
         var info = new ScoreInfo(new BeatmapInfo(ruleset.RulesetInfo) { MD5Hash = request.Md5, OnlineID = request.BeatmapId }, ruleset.RulesetInfo)
@@ -151,8 +169,11 @@ public static class Conversion
 
         var result = new ConversionResult
         {
+            Ranked = ranked,
+            Speed = mods.OfType<ModRateAdjust>().FirstOrDefault(m => !m.SpeedChange.IsDefault)?.SpeedChange.Value,
             Score = map.Count(),
-            Mods = (int)ruleset.ConvertToLegacyMods(mods.ToArray()),
+            // Daycore is Half Time with another sound, for stable and the website it is just Half Time
+            Mods = (int)(ruleset.ConvertToLegacyMods(mods.ToArray()) | (mods.OfType<ModDaycore>().Any() ? LegacyMods.HalfTime : 0)),
             Classic = mods.OfType<ModClassic>().Any(),
             N300 = info.GetCount300() ?? 0,
             N100 = info.GetCount100() ?? 0,

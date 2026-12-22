@@ -184,10 +184,114 @@ async def test_comments(client, fake_data, website):
     r = (await client.get(url, headers={"Accept-Language": "pl"})).json()
     assert r["total"] == 1 and r["users"][0]["id"] == 3
     assert r["comments"][0]["message"] == r"**Expert** \<b\>hej\</b\> \[x\]\(y\)"
-    reason = r["commentable_meta"][0]["current_user_attributes"]["can_new_comment_reason"]
-    assert reason.startswith("Komentarze") and reason.endswith("osu.test")
+    assert r["commentable_meta"][0]["current_user_attributes"]["can_new_comment_reason"] is None
     other = (await client.get("/api/v2/comments?commentable_type=build&commentable_id=7")).json()
     assert other["comments"] == []
+    form = {"comment[commentable_type]": "beatmapset", "comment[commentable_id]": 7}
+    headers = await _login(client)
+    text = {"comment[message]": " dobra  mapa "}
+    r = await client.post("/api/v2/comments", data={**form, **text}, headers=headers)
+    assert [c["id"] for c in r.json()["comments"]] == [1]
+    assert fake_data[-2] == ("comment", {"user_id": 3, "set_id": 7, "message": "dobra mapa"})
+    for wrong in ({"comment[message]": "x" * 81}, {**text, "comment[parent_id]": 1}):
+        r = await client.post("/api/v2/comments", data={**form, **wrong}, headers=headers)
+        assert r.status_code == 422
+    assert (await client.delete("/api/v2/comments/1", headers=headers)).status_code == 200
+    assert fake_data[-1] == ("comment_delete", {"user_id": 3, "comment_id": 1})
+
+
+async def test_clan_page(client, fake_data, website):
+    for key in ("2/osu", "2/", "@TSG/osu"):
+        team = (await client.get(f"/api/v2/teams/{key}")).json()
+        assert team["leader"]["username"] == "Player One" and team["statistics"]["performance"] == 10
+    assert (await client.get("/api/v2/teams/9/osu")).status_code == 404
+
+
+async def test_blocks(client, fake_data, website):
+    headers = await _login(client)
+    (blocked,) = (await client.get("/api/v2/blocks", headers=headers)).json()
+    assert blocked["relation_type"] == "block" and blocked["target"]["id"] == 3
+    assert (await client.post("/api/v2/blocks?target=3", headers=headers)).status_code == 422
+    assert (await client.post("/api/v2/blocks?target=9", headers=headers)).status_code == 404
+    assert (await client.delete("/api/v2/blocks/9", headers=headers)).status_code == 200
+
+
+async def test_what_players_send_in(client, fake_data):
+    headers = await _login(client)
+    report = {"reportable_type": "user", "reportable_id": 9, "reason": "Cheating", "comments": "x"}
+    assert (await client.post("/api/v2/reports", data=report, headers=headers)).status_code == 204
+    assert fake_data[-1][1]["target_id"] == 9 and fake_data[-1][1]["reason"] == "Cheating"
+    for content, code in ((b"\xff\xd8\xff...", 200), (b"GIF89a", 422)):
+        files = {"screenshot": ("screenshot", content)}
+        r = await client.post("/api/v2/screenshots", files=files, headers=headers)
+        assert r.status_code == code
+    assert (await client.post("/api/v2/client-errors", json={"type": "E"})).status_code == 401
+
+
+async def test_same_error_is_one_error(client, fake_data):
+    headers = await _login(client)
+    stack = "System.E: a {}\n   at osu.A.b(Int32 c) in C:\\x\\A.cs:line {}\n   at osu.C.<>c__DisplayClass{}_0.<d>b__1()"
+    found = []
+    for numbers in ((1, 2, 3), (4, 5, 6)):
+        error = {"type": "System.E", "message": "a", "stack": stack.format(*numbers)}
+        r = await client.post("/api/v2/client-errors", json=error, headers=headers)
+        assert r.status_code == 204
+        found.append(fake_data[-1][1]["fingerprint"])
+    assert found[0] == found[1]
+
+
+async def test_tags(client, fake_data):
+    headers = await _login(client)
+    tags = (await client.get("/api/v2/tags")).json()["tags"]
+    assert len({t["name"] for t in tags}) == len(tags) > 30
+    assert (await client.put("/api/v2/beatmaps/7/tags/9", headers=headers)).status_code == 204
+    assert fake_data[-1][1] == {"user_id": 3, "map_id": 7, "tag_id": 9, "add": True}
+    assert (await client.delete("/api/v2/beatmaps/7/tags/9", headers=headers)).status_code == 204
+    assert (await client.put("/api/v2/beatmaps/7/tags/999", headers=headers)).status_code == 404
+
+    from app.services import tags as service
+
+    found = await service.on_set({"id": 1, "beatmaps": [{"id": 7}]}, 3)
+    assert found["beatmaps"][0]["top_tag_ids"] == [{"tag_id": 9, "count": 2}]
+    assert found["beatmaps"][0]["current_user_tag_ids"] == [9]
+    assert [t["id"] for t in found["related_tags"]] == [9]
+    assert service.searched('tag=""aim/jumps""') == 1 and service.searched('tag="x"') == 0
+    assert service.searched("camellia") is None
+
+
+async def test_players_of_stable_are_online(fake_data, monkeypatch):
+    from app.api.hubs import metadata
+    from app.protocol.enums import UserActivityType
+    from app.protocol.models import UserActivity
+
+    sent = []
+
+    async def send(socket, msgpack, target, args):
+        sent.append((socket, target, args[0], args[1] is not None))
+
+    monkeypatch.setattr(metadata, "send_invocation", send)
+    monkeypatch.setattr(metadata, "elsewhere", {8: metadata.from_stable({"action": "idle"})})
+    playing = UserActivity(
+        activity_type=UserActivityType.IN_SOLO_GAME, beatmap_id=-1, beatmap_display_title="X", ruleset_id=2,
+    )
+    conn = metadata.MetadataConnection(
+        connection_id="a", websocket="s", user_id=6, watching_presence=True,
+        friends=frozenset({5}), activity=playing,
+    )
+    monkeypatch.setattr(metadata, "connections", {"a": conn})
+    monkeypatch.setattr(metadata, "user_connections", {6: "a"})
+    await metadata.sync_with_stable()
+    row = {"user_id": 6, "action": "playing", "text": "X", "map_id": 0, "mode": 2}
+    assert fake_data[-1] == ("/v1/lazer/online", {"online": [row]})
+    # 8 left, 5 came, 6 is here and in stable: shown as here
+    assert sent == [
+        ("s", "UserPresenceUpdated", 8, False), ("s", "UserPresenceUpdated", 5, True),
+        ("s", "FriendPresenceUpdated", 5, True),
+    ]
+    assert metadata.elsewhere[5].activity.ruleset_playing_verb == "Bashing drums"
+    sent.clear()
+    await metadata.sync_with_stable()
+    assert sent == []
 
 
 async def test_search_players(client, fake_data, website):

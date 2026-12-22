@@ -6,6 +6,7 @@ from fastapi import Query
 from fastapi import status
 
 from app.api.deps import CurrentUser
+from app.api.hubs.metadata import refresh_friends
 from app.services import bancho_data
 
 router = APIRouter()
@@ -25,10 +26,12 @@ async def add_friend(user: CurrentUser, target: int = Query(ge=1, le=MAX_ID)) ->
     relation = await bancho_data.set_friend(user.id, target, add=True)
     if relation is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="User not found")
+    await refresh_friends(user.id)
     return {"user_relation": relation}
 
 
 @router.delete("/friends/{target_id}")
 async def remove_friend(target_id: int, user: CurrentUser) -> dict:
     await bancho_data.set_friend(user.id, target_id, add=False)
+    await refresh_friends(user.id)
     return {}

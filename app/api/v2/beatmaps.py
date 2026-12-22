@@ -23,6 +23,7 @@ from app.core.config import get_settings
 from app.models.score import PlayToken
 from app.services import bancho_data
 from app.services import maps
+from app.services import tags
 from app.services.bancho import BanchoUnavailable
 
 router = APIRouter()
@@ -30,6 +31,7 @@ router = APIRouter()
 
 @router.get("/beatmaps/lookup")
 async def lookup_beatmap(
+    user: OptionalUser,
     checksum: str | None = Query(None, min_length=32, max_length=32),
     id: int | None = Query(None),  # noqa: A002 (name from the osu! api)
 ) -> dict:
@@ -41,7 +43,7 @@ async def lookup_beatmap(
         found = await maps.lookup(map_id=id)
     if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Beatmap not found")
-    return found
+    return await tags.on_map(found, user.id if user else None)
 
 
 @router.get("/beatmaps")
@@ -63,11 +65,11 @@ async def get_beatmaps(request: Request) -> dict:
 
 
 @router.get("/beatmaps/{beatmap_id}")
-async def get_beatmap(beatmap_id: int) -> dict:
+async def get_beatmap(user: OptionalUser, beatmap_id: int) -> dict:
     found = await maps.lookup(map_id=beatmap_id)
     if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Beatmap not found")
-    return found
+    return await tags.on_map(found, user.id if user else None)
 
 
 @router.get("/beatmapsets/search")
@@ -79,7 +81,11 @@ async def search_beatmapsets(
     sort: str = Query("relevance_desc"),
     page: int = Query(1, alias="cursor[page]", ge=1, le=1000),
 ) -> dict:
-    found = await maps.search(q, m, s, sort, page, user.id if user else None)
+    tag = tags.searched(q)
+    if tag is not None:
+        found = await maps.tagged(tag, page)
+    else:
+        found = await maps.search(q, m, s, sort, page, user.id if user else None)
     if user is None:
         return found
     liked = set(await bancho_data.favourites(user.id))
@@ -105,6 +111,7 @@ async def get_beatmapset(user: OptionalUser, beatmapset_id: int) -> dict:
     if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Beatmapset not found")
     own = await bancho_data.favourites(user.id) if user else []
+    found = await tags.on_set(found, user.id if user else None)
     return {**found, "has_favourited": beatmapset_id in own}
 
 

@@ -5,6 +5,7 @@ from fastapi import APIRouter
 from app.api.v2 import beatmaps
 from app.api.v2 import blocks
 from app.api.v2 import chat
+from app.api.v2 import feedback
 from app.api.v2 import friends
 from app.api.v2 import me
 from app.api.v2 import notifications
@@ -35,3 +36,4 @@ router.include_router(notifications.router, tags=["Notifications"])
 router.include_router(friends.router, tags=["Friends"])
 router.include_router(blocks.router, tags=["Blocks"])
 router.include_router(tags.router, tags=["Tags"])
+router.include_router(feedback.router, tags=["Feedback"])

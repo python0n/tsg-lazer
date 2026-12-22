@@ -1,5 +1,6 @@
 """Main application entry point."""
 
+import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -13,6 +14,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.hubs.metadata import get_online_count
+from app.api.hubs.metadata import keep_in_sync
 from app.api.hubs.metadata import router as metadata_router
 from app.api.hubs.multiplayer import router as multiplayer_router
 from app.api.hubs.spectator import router as spectator_router
@@ -50,10 +52,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     hub_state = await get_hub_state_service()
     app.state.hub_state = hub_state
     logger.info("Redis hub state service initialized")
+    online = asyncio.create_task(keep_in_sync())
 
     yield
 
     # Shutdown
+    online.cancel()
     logger.info("Shutting down py-lazer-server...")
     await close_hub_state_service()
     logger.info("Redis hub state service closed")

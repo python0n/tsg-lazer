@@ -104,7 +104,8 @@ public class LegacyMap
 
         DifficultyStars = peppyStars(source, rulesetId);
         ModMultiplier = ((ILegacyRuleset)Ruleset).CreateLegacyScoreSimulator()
-                                                 .GetLegacyScoreMultiplier(Mods, LegacyBeatmapConversionDifficultyInfo.FromBeatmap(source));
+                                                 .GetLegacyScoreMultiplier(Mods, LegacyBeatmapConversionDifficultyInfo.FromBeatmap(source))
+                        * CustomSpeedFactor(Ruleset, Mods, LegacyBeatmapConversionDifficultyInfo.FromBeatmap(source));
 
         foreach (var obj in Playable.HitObjects)
             add(obj);
@@ -114,6 +115,20 @@ public class LegacyMap
         for (int i = 0; i < Steps.Count; i++)
             Steps[i].Index = i;
         MaxCombo = Steps.Count(s => s.Combo);
+    }
+
+    /// <summary>
+    /// Stable knows DT only at 1.5x and HT only at 0.75x. At another speed the bonus or penalty is as big
+    /// as the change of speed: DT at 1.25x gives half of the bonus. The same is counted in the TSG client.
+    /// </summary>
+    public static double CustomSpeedFactor(Ruleset ruleset, Mod[] mods, LegacyBeatmapConversionDifficultyInfo difficulty)
+    {
+        if (mods.OfType<ModRateAdjust>().FirstOrDefault() is not ModRateAdjust mod || mod.SpeedChange.IsDefault)
+            return 1;
+
+        double full = ((ILegacyRuleset)ruleset).CreateLegacyScoreSimulator().GetLegacyScoreMultiplier(new Mod[] { mod }, difficulty);
+        double wanted = 1 + (full - 1) * (mod.SpeedChange.Value - 1) / (mod.SpeedChange.Default - 1);
+        return Math.Max(0.1, wanted) / full;
     }
 
     public static IBeatmap Read(byte[] osuFile)

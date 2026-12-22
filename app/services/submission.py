@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 # how much shorter than the replay a play may look, for delays of the network
 TIME_TOLERANCE = 5.0
-RATES = {"DT": 1.5, "NC": 1.5, "HT": 0.75}
+RATES = {"DT": 1.5, "NC": 1.5, "HT": 0.75, "DC": 0.75}
 
 
 class Refused(Exception):
@@ -56,6 +56,22 @@ def cheat_speed(mods: list) -> float | None:
     if not 0.5 <= speed <= 2.0:
         raise Refused("Timewarp works only from 0.5x to 2x")
     return speed
+
+
+def play_speed(mods: list) -> float | None:
+    """How fast the play went when the mods have a speed of their own."""
+    timewarp = cheat_speed(mods)
+    if timewarp is not None:
+        return timewarp
+    for mod in mods:
+        if mod.acronym in ("WU", "WD", "AS"):
+            return 2.0  # changes during the play, so the fastest one possible
+        if mod.acronym in RATES and "speed_change" in (mod.settings or {}):
+            try:
+                return min(max(float(mod.settings["speed_change"]), 0.5), 2.0)
+            except (TypeError, ValueError):
+                return None
+    return None
 
 
 def played_seconds(
@@ -94,7 +110,7 @@ def _check_play(
 
     created = token.created_at.replace(tzinfo=token.created_at.tzinfo or UTC)
     took = (now - created).total_seconds()
-    played = played_seconds(recording.frames, mods, cheat_speed(sent.mods))
+    played = played_seconds(recording.frames, mods, play_speed(sent.mods))
     if played > took + TIME_TOLERANCE:
         logger.warning(
             "play %s of user %s: %.0f s of replay in %.0f s", token.id, token.user_id, played, took,
@@ -156,6 +172,8 @@ async def save(user: User, token: PlayToken, sent: ScoreSubmissionRequest) -> di
             "user_id": user.id,
             "map_md5": token.beatmap_md5,
             "mode": token.ruleset_id,
+            "ranked": converted["ranked"],
+            "speed": converted["speed"],
             "cheat": any(mod.acronym in bancho_data.CHEAT_MODS for mod in sent.mods),
             "passed": sent.passed,
             "grade": converted["grade"] if sent.passed else "F",

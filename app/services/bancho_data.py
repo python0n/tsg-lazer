@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any
 
 import httpx
+from fastapi import HTTPException
 
 from app.core.config import get_settings
 from app.core.privileges import Privileges
@@ -88,6 +89,29 @@ async def _v1(path: str, **params: Any) -> dict | None:
 
 async def _lazer(path: str, **payload: Any) -> dict:
     return await _request("POST", f"/v1/lazer/{path}", json=payload) or {}
+
+
+REFUSALS = {
+    403: "You can't do that right now",
+    404: "Not found",
+    422: "TSG did not accept it",
+    429: "Too many at once, try again later",
+}
+
+
+async def write(path: str, **payload: Any) -> dict:
+    """Something a player sends in; when bancho refuses, the player is told why."""
+    try:
+        response = await _get_client().post(f"/v1/lazer/{path}", json=payload)
+    except httpx.HTTPError as e:
+        logger.error("bancho unreachable: %r", e)
+        raise BanchoUnavailable from e
+    if response.status_code in REFUSALS:
+        raise HTTPException(response.status_code, detail=REFUSALS[response.status_code])
+    if response.status_code != 200:
+        logger.error("bancho answered %s for %s", response.status_code, path)
+        raise BanchoUnavailable
+    return response.json()
 
 
 # --- shapes ---------------------------------------------------------------
@@ -266,7 +290,7 @@ def beatmapset(row: dict) -> dict:
 
 def score(row: dict, beatmap_id: int, *, user: dict | None = None) -> dict:
     ruleset = row["mode"] % 4
-    passed = row["status"] != 0
+    passed, counts = row["status"] != 0, row["status"] != 4  # 4: with mods that do not count
     stats, maximum = hits(row, ruleset)
     grade = row["grade"] if row["grade"] in ("XH", "X", "SH", "S", "A", "B", "C", "D") else "D"
     return {
@@ -279,11 +303,11 @@ def score(row: dict, beatmap_id: int, *, user: dict | None = None) -> dict:
         "total_score": row["score"],
         "legacy_total_score": row["score"],
         "accuracy": row["acc"] / 100,
-        "pp": float(row["pp"]),
+        "pp": float(row["pp"]) if counts else None,
         "max_combo": row["max_combo"],
         "rank": grade if passed else "F",
         "passed": passed,
-        "ranked": row["map_status"] in (2, 3),
+        "ranked": counts and row["map_status"] in (2, 3),
         "preserve": True,
         "processed": True,
         "has_replay": row.get("has_replay", False),
@@ -512,6 +536,24 @@ async def friends(user_id: int) -> list[dict]:
     return await _relations(answer.get("friends", []))
 
 
+async def friend_ids(user_id: int) -> set[int]:
+    return {row["id"] for row in (await _lazer("friends", user_id=user_id)).get("friends", [])}
+
+
+async def _blocked(answer: dict) -> list[dict]:
+    rows = [{"id": i, "mutual": False} for i in answer.get("blocks", [])]
+    return [{**relation, "relation_type": "block"} for relation in await _relations(rows)]
+
+
+async def blocks(user_id: int) -> list[dict]:
+    return await _blocked(await _lazer("blocks", user_id=user_id))
+
+
+async def set_block(user_id: int, blocked_id: int, *, add: bool) -> dict | None:
+    answer = await _lazer("block", user_id=user_id, blocked_id=blocked_id, add=add)
+    return next((r for r in await _blocked(answer) if r["target_id"] == blocked_id), None)
+
+
 async def _relations(rows: list[dict]) -> list[dict]:
     found = {user["id"]: user for user in await users([row["id"] for row in rows])}
     return [
@@ -600,6 +642,54 @@ async def set_favourite(user_id: int, set_id: int, *, add: bool) -> list[int]:
     for mode in range(9):  # the number on the profile changed
         _counts.pop((user_id, mode), None)
     return answer.get("sets", [])
+
+
+async def map_tags(map_ids: list[int], user_id: int | None) -> list[dict]:
+    answer = await _lazer("map_tags", map_ids=map_ids[:500], user_id=user_id or 0)
+    return answer.get("tags", [])
+
+
+async def tagged_sets(tag_id: int, limit: int, offset: int) -> list[int]:
+    answer = await _lazer("tagged_sets", tag_id=tag_id, limit=limit, offset=offset)
+    return answer.get("sets", [])
+
+
+async def online(players: list[dict]) -> list[dict]:
+    """Tell bancho who plays here, get to know who is in stable."""
+    return (await _lazer("online", online=players)).get("online", [])
+
+
+async def clan_page(clan_id: int, tag: str, mode: int) -> dict | None:
+    """A clan with members, the way the client expects a team."""
+    found = await _lazer("clan", clan_id=clan_id, tag=tag, mode=mode)
+    if not found:
+        return None
+    team = {
+        "id": found["id"], "name": found["name"], "short_name": found["tag"],
+        "flag_url": site.flag_url(found["id"], found["tag"]),
+    }
+    members = [
+        {
+            **user_compact(row["id"], row["name"], row["country"], row["priv"], team),
+            "last_visit": _date(row["latest_activity"]),
+            "statistics": {"pp": row["pp"], "ranked_score": row["rscore"]},
+        }
+        for row in found["members"]
+    ]
+    leader = next((m for m in members if m["id"] == found["owner"]), None)
+    return {
+        **team, "cover_url": None, "default_ruleset_id": mode % 4,
+        "created_at": _date(found["created_at"]), "description": "", "is_open": False,
+        "url": f"{settings.site_url.rstrip('/')}/clan/{found['id']}", "empty_slots": 0,
+        "leader": leader or (members[0] if members else user_compact(1, "?", "xx")),
+        "members": members,
+        "statistics": {
+            "play_count": sum(row["plays"] for row in found["members"]),
+            "ranked_score": sum(row["rscore"] for row in found["members"]),
+            "performance": sum(row["pp"] for row in found["members"]),
+            "rank": found["rank"],
+        },
+    }
 
 
 async def comments(set_id: int) -> list[dict]:

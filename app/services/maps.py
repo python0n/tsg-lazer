@@ -207,6 +207,15 @@ async def _of_player(user_id: int, section: str, limit: int, offset: int) -> lis
     return own[offset : offset + limit]
 
 
+async def tagged(tag_id: int, page: int) -> dict:
+    """Sets players gave a tag to, after a click on it."""
+    ids = await bancho_data.tagged_sets(tag_id, PAGE_SIZE, (page - 1) * PAGE_SIZE) if tag_id else []
+    return {
+        "beatmapsets": await many(ids), "total": len(ids),
+        "cursor": {"page": page + 1} if len(ids) == PAGE_SIZE else None,
+    }
+
+
 async def search(
     query: str | None, mode: int | None, category: str, sort: str, page: int,
     user_id: int | None = None,

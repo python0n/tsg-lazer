@@ -6,6 +6,7 @@ This hub handles:
 - Beatmap metadata updates (GetChangesSince, BeatmapSetsUpdated)
 """
 
+import asyncio
 import logging
 from dataclasses import dataclass
 
@@ -23,10 +24,13 @@ from app.api.hubs.base import negotiate
 from app.api.hubs.base import run_message_loop
 from app.api.hubs.base import send_completion
 from app.api.hubs.base import send_invocation
+from app.protocol.enums import UserActivityType
 from app.protocol.enums import UserStatus
 from app.protocol.models import BeatmapUpdates
 from app.protocol.models import UserActivity
 from app.protocol.models import UserPresence
+from app.services import bancho_data
+from app.services.bancho import BanchoUnavailable
 from app.services.hub_state import get_hub_state_service
 
 logger = logging.getLogger(__name__)
@@ -40,12 +44,17 @@ class MetadataConnection(SignalRConnection):
     watching_presence: bool = False
     activity: UserActivity | None = None
     status: UserStatus = UserStatus.ONLINE
+    friends: frozenset[int] = frozenset()
 
 
 # In-memory connection tracking (WebSocket objects can't be serialized to Redis)
 # User state (presence) is stored in Redis for persistence
 connections: dict[str, MetadataConnection] = {}  # connection_id -> connection
 user_connections: dict[int, str] = {}  # user_id -> connection_id
+
+# players of stable (and of the chat on the website), as bancho told last time
+elsewhere: dict[int, UserPresence] = {}
+SYNC_SECONDS = 5
 
 
 @router.post("/metadata/negotiate")
@@ -66,33 +75,135 @@ async def _broadcast_presence_update(
         activity: The user's current activity (None if offline)
         status: The user's status (None if offline)
     """
-    hub_state = await get_hub_state_service()
-    watcher_user_ids = await hub_state.get_presence_watchers()
+    presence_data = None
+    if status is not None:
+        presence_data = UserPresence(activity=activity, status=status).to_msgpack()
 
-    for watcher_user_id in watcher_user_ids:
-        conn_id = user_connections.get(watcher_user_id)
-        if not conn_id:
-            continue
-
-        conn = connections.get(conn_id)
-        if not conn or not conn.websocket:
-            continue
-
+    for conn in list(connections.values()):
         try:
-            if status is not None:
-                presence = UserPresence(activity=activity, status=status)
-                presence_data = presence.to_msgpack()
-            else:
-                presence_data = None
+            if conn.watching_presence:
+                await _send_presence(conn, "UserPresenceUpdated", user_id, presence_data)
+            if user_id in conn.friends:
+                await _send_presence(conn, "FriendPresenceUpdated", user_id, presence_data)
+        except Exception as e:  # noqa: BLE001 (that player is just leaving)
+            logger.warning(f"Failed to send presence update to user {conn.user_id}: {e}")
 
-            await send_invocation(
-                conn.websocket,
-                conn.use_messagepack,
-                "UserPresenceUpdated",
-                [user_id, presence_data],
-            )
-        except Exception as e:
-            logger.warning(f"Failed to send presence update to user {watcher_user_id}: {e}")
+
+async def _send_presence(
+    conn: MetadataConnection, target: str, user_id: int, presence_data: list | None,
+) -> None:
+    await send_invocation(conn.websocket, conn.use_messagepack, target, [user_id, presence_data])
+
+
+def _present() -> dict[int, UserPresence]:
+    """Everybody who is online, here or in stable."""
+    found = dict(elsewhere)
+    for conn_id in user_connections.values():
+        conn = connections.get(conn_id)
+        if conn is not None:
+            found[conn.user_id] = UserPresence(activity=conn.activity, status=conn.status)
+    return found
+
+
+async def refresh_friends(user_id: int) -> None:
+    """After connecting and after every change of the friend list."""
+    conn = connections.get(user_connections.get(user_id, ""))
+    if conn is None:
+        return
+    try:
+        friends = frozenset(await bancho_data.friend_ids(user_id))
+    except BanchoUnavailable:
+        return
+    present = _present()
+    for friend in friends - conn.friends:
+        if friend in present:
+            await _send_presence(conn, "FriendPresenceUpdated", friend, present[friend].to_msgpack())
+    for friend in conn.friends - friends:
+        await _send_presence(conn, "FriendPresenceUpdated", friend, None)
+    conn.friends = friends
+
+
+# --- one list of online players with stable -------------------------------
+
+_ACTIONS = {
+    UserActivityType.IN_SOLO_GAME: "playing",
+    UserActivityType.IN_PLAYLIST_GAME: "playing",
+    UserActivityType.PLAYING_DAILY_CHALLENGE: "playing",
+    UserActivityType.IN_MULTIPLAYER_GAME: "multiplaying",
+    UserActivityType.SPECTATING_MULTIPLAYER_GAME: "watching",
+    UserActivityType.WATCHING_REPLAY: "watching",
+    UserActivityType.SPECTATING_USER: "watching",
+    UserActivityType.SEARCHING_FOR_LOBBY: "lobby",
+    UserActivityType.IN_LOBBY: "lobby",
+    UserActivityType.EDITING_BEATMAP: "editing",
+    UserActivityType.MODDING_BEATMAP: "modding",
+    UserActivityType.TESTING_BEATMAP: "testing",
+}
+_VERBS = ("Clicking circles", "Bashing drums", "Catching fruit", "Smashing keys")
+
+
+def to_stable(user_id: int, activity: UserActivity | None) -> dict:
+    """What a player does here in the words of stable."""
+    kind = activity.activity_type if activity else None
+    entry = {"user_id": user_id, "action": _ACTIONS.get(kind, "idle")}
+    if activity is not None and entry["action"] != "idle":
+        entry["text"] = activity.beatmap_display_title[:300]
+        # the id is negative for maps which are only on the disk of the player
+        entry["map_id"] = activity.beatmap_id if 0 < activity.beatmap_id < 2**31 else 0
+        entry["mode"] = activity.ruleset_id if activity.ruleset_id in range(4) else 0
+    return entry
+
+
+def from_stable(entry: dict) -> UserPresence:
+    kind = {
+        "playing": UserActivityType.IN_SOLO_GAME, "multiplaying": UserActivityType.IN_MULTIPLAYER_GAME,
+        "editing": UserActivityType.EDITING_BEATMAP, "testing": UserActivityType.TESTING_BEATMAP,
+        "modding": UserActivityType.MODDING_BEATMAP,
+    }.get(entry["action"])
+    activity = None
+    if kind is not None and entry["text"]:
+        activity = UserActivity(
+            activity_type=kind, beatmap_id=entry["map_id"], beatmap_display_title=entry["text"],
+            ruleset_id=entry["mode"], ruleset_playing_verb=_VERBS[entry["mode"]],
+        )
+    return UserPresence(activity=activity, status=UserStatus.ONLINE)
+
+
+async def sync_with_stable() -> None:
+    here = {
+        conn.user_id: conn.activity
+        for conn in (connections.get(conn_id) for conn_id in list(user_connections.values()))
+        if conn is not None and conn.status != UserStatus.OFFLINE
+    }
+    answer = await bancho_data.online([to_stable(i, activity) for i, activity in here.items()])
+    # somebody with both open is shown with what they do here
+    now = {row["id"]: from_stable(row) for row in answer if row["id"] not in user_connections}
+    before = dict(elsewhere)
+    elsewhere.clear()
+    elsewhere.update(now)
+    for user_id in before.keys() - now.keys():
+        if user_id not in user_connections:
+            await _broadcast_presence_update(user_id, None, None)
+    for user_id, presence in now.items():
+        old = before.get(user_id)
+        if old is None or old.to_msgpack() != presence.to_msgpack():
+            await _broadcast_presence_update(user_id, presence.activity, presence.status)
+
+
+async def keep_in_sync() -> None:
+    """Runs as long as the server does."""
+    quiet = False
+    while True:
+        await asyncio.sleep(SYNC_SECONDS)
+        if quiet and not user_connections:
+            continue  # bancho knows there is nobody here
+        try:
+            await sync_with_stable()
+            quiet = not user_connections
+        except BanchoUnavailable:
+            pass  # restarting, the next one will do
+        except Exception as e:  # noqa: BLE001
+            logger.exception(f"Online players: {e}")
 
 
 async def broadcast_beatmap_updates(beatmap_set_ids: list[int], queue_id: int = 1) -> int:
@@ -174,6 +285,7 @@ async def metadata_websocket(websocket: WebSocket) -> None:
         # Store initial presence in Redis and broadcast to watchers
         await hub_state.set_presence(conn.user_id, conn.activity, conn.status)
         await _broadcast_presence_update(conn.user_id, conn.activity, conn.status)
+        await refresh_friends(conn.user_id)
 
         async def on_ping() -> None:
             """Refresh presence TTL on ping."""
@@ -189,16 +301,10 @@ async def metadata_websocket(websocket: WebSocket) -> None:
                 await hub_state.add_presence_watcher(conn.user_id)
                 conn.watching_presence = True
 
-                # Send all currently online users from Redis
-                online_users = await hub_state.get_all_online_users()
-                for stored_presence in online_users:
-                    if stored_presence.user_id != conn.user_id:
-                        presence = stored_presence.to_protocol()
-                        await send_invocation(
-                            websocket,
-                            conn.use_messagepack,
-                            "UserPresenceUpdated",
-                            [stored_presence.user_id, presence.to_msgpack()],
+                for user_id, presence in _present().items():
+                    if user_id != conn.user_id:
+                        await _send_presence(
+                            conn, "UserPresenceUpdated", user_id, presence.to_msgpack(),
                         )
 
             elif target == "EndWatchingUserPresence":

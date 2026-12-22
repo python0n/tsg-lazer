@@ -8,6 +8,7 @@ from typing import Annotated
 
 from fastapi import APIRouter
 from fastapi import Depends
+from fastapi import Form
 from fastapi import HTTPException
 from fastapi import Path
 from fastapi import Query
@@ -15,6 +16,7 @@ from fastapi import Request
 from fastapi import Response
 from fastapi import status
 
+from app.api.deps import ActiveUser
 from app.api.deps import CurrentUser
 from app.services import bancho_data
 from app.services import site
@@ -128,12 +130,6 @@ async def search(
     return {"user": {"data": found, "total": len(found)}}
 
 
-READ_ONLY = {
-    True: "Comments are written on the page of a difficulty on {site}",
-    False: "Komentarze pisze się na stronie trudności na {site}",
-}
-
-
 def _markdown(text: str) -> str:
     """Comments are plain text (the website saves them escaped for html)."""
     return re.sub(r"([\\`*_\[\]()<>#!|~])", r"\\\1", html.unescape(text))
@@ -141,12 +137,11 @@ def _markdown(text: str) -> str:
 
 @router.get("/comments")
 async def get_comments(
-    english: English,
     commentable_id: int = Query(0, ge=0, le=2_147_483_647),
     commentable_type: str = Query(""),
     page: int = Query(1, ge=1),
 ) -> dict:
-    """Comments of all difficulties of a set. Reading only: the website has them per difficulty."""
+    """Comments of all difficulties of a set, on the website they are under one of them."""
     rows = []
     if commentable_type == "beatmapset" and commentable_id and page == 1:
         rows = await bancho_data.comments(commentable_id)
@@ -156,7 +151,6 @@ async def get_comments(
         )
         for row in rows
     }
-    address = site.get_settings().site_url.removeprefix("https://").rstrip("/")
     return {
         "comments": [
             {
@@ -176,9 +170,7 @@ async def get_comments(
             {
                 "id": commentable_id, "type": commentable_type, "title": "", "url": "",
                 "owner_id": None, "owner_title": None,
-                "current_user_attributes": {
-                    "can_new_comment_reason": READ_ONLY[english].format(site=address),
-                },
+                "current_user_attributes": {"can_new_comment_reason": None},
             },
         ],
         "included_comments": [], "pinned_comments": [], "user_votes": [], "user_follow": False,
@@ -186,3 +178,50 @@ async def get_comments(
         "has_more": False, "has_more_id": None,
         "total": len(rows), "top_level_count": len(rows),
     }
+
+
+@router.post("/comments")
+async def add_comment(
+    user: ActiveUser,
+    commentable_type: str = Form(alias="comment[commentable_type]"),
+    commentable_id: int = Form(alias="comment[commentable_id]", ge=1, le=2_147_483_647),
+    message: str = Form(alias="comment[message]"),
+    parent_id: int | None = Form(None, alias="comment[parent_id]"),
+) -> dict:
+    """The website has no replies and at most 80 characters."""
+    message = " ".join(message.split())
+    if commentable_type != "beatmapset" or parent_id is not None or not 0 < len(message) <= 80:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, detail="A comment can have up to 80 characters",
+        )
+    added = await bancho_data.write(
+        "comment", user_id=user.id, set_id=commentable_id, message=message,
+    )
+    found = await get_comments(commentable_id, commentable_type, 1)
+    return {**found, "comments": [c for c in found["comments"] if c["id"] == added["id"]]}
+
+
+@router.delete("/comments/{comment_id}")
+async def delete_comment(
+    user: ActiveUser, comment_id: int = Path(ge=1, le=2_147_483_647),
+) -> dict:
+    await bancho_data.write("comment_delete", user_id=user.id, comment_id=comment_id)
+    return {"comments": [], "users": [], "included_comments": [], "pinned_comments": []}
+
+
+# --- clans ----------------------------------------------------------------
+
+
+@router.get("/teams/{key}")
+@router.get("/teams/{key}/", include_in_schema=False)
+@router.get("/teams/{key}/{ruleset}")
+async def get_team(key: str, ruleset: str = "osu") -> dict:
+    """A clan by its id or @tag."""
+    clan_id = int(key) if key.isascii() and key.isdigit() and len(key) < 10 else 0
+    tag = key[1:7] if key.startswith("@") else ""
+    found = None
+    if clan_id or tag:
+        found = await bancho_data.clan_page(clan_id, tag, bancho_data.ruleset_id(ruleset))
+    if found is None:
+        raise NOT_FOUND
+    return found

@@ -184,7 +184,27 @@ def fake_data(monkeypatch: pytest.MonkeyPatch, fake_bancho: FakeBancho) -> list:
         if path.endswith(("/friends", "/friend")):
             kept = args.get("add", True) and args.get("friend_id", 3) == 3
             return {"friends": [{"id": 3, "mutual": True}] if kept else []}
+        if path.endswith("/map_tags"):
+            tag = {"tag_id": 9, "votes": 2, "own": args["user_id"] == 3}
+            return {"tags": [{"map_id": i, **tag} for i in args["map_ids"]]}
+        if path.endswith(("/blocks", "/block")):
+            return {"blocks": [3] if args.get("add", True) else []}
+        if path.endswith("/online"):
+            row = {"action": "playing", "text": "A - T [Expert]", "map_id": 5286388, "mode": 1}
+            return {"online": [{"id": 5, **row}, {"id": 6, **row, "action": "idle"}]}
+        if path.endswith("/lazer/clan"):
+            member = {"id": 3, "name": "Player One", "country": "pl", "priv": 3}
+            return {
+                "id": 2, "name": "Taksiegra", "tag": "TSG", "owner": 3, "rank": 1,
+                "created_at": "2026-01-01T00:00:00",
+                "members": [{**member, "latest_activity": 1797887319, "pp": 10, "rscore": 5, "plays": 2}],
+            } if args["clan_id"] == 2 or args["tag"] == "TSG" else None
         return None
 
+    async def write(path: str, **payload) -> dict:
+        calls.append((path, payload))
+        return {"id": 1, "url": "https://osu.test/ss/abc.jpeg"}
+
+    monkeypatch.setattr(bancho_data, "write", write)
     monkeypatch.setattr(bancho_data, "_request", request)
     return calls

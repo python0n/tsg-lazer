@@ -189,7 +189,7 @@ def server(monkeypatch, fake_data):
     async def convert(payload):
         sent["converted"].append(payload)
         return {
-            "refused": sent.get("refuse"), "score": 1000, "mods": 0, "n300": 5, "n100": 0,
+            "refused": sent.get("refuse"), "ranked": True, "speed": None, "score": 1000, "mods": 0, "n300": 5, "n100": 0,
             "n50": 0, "ngeki": 1, "nkatu": 0, "nmiss": 0, "max_combo": 5, "perfect": True,
             "grade": "X", "guessed": 0, "classic": False,
             "osr": base64.b64encode(b"osr").decode(), "frames": base64.b64encode(b"f").decode(),
@@ -262,8 +262,20 @@ async def test_cheats_are_marked(client, server, mods, cheat):
         assert server["submitted"] == []
         return
     (sent,) = server["submitted"]
-    assert sent["cheat"] is cheat and "speed" not in sent
+    assert sent["cheat"] is cheat and sent["speed"] is None  # timewarp is not for pp
     assert sent["lazer"]["mods"] == mods  # with the settings, to show on the score
+
+
+def test_speed_of_a_play():
+    from app.api.v2.schemas import ModResponse
+
+    def speed(*mods):
+        return submission.play_speed([ModResponse(acronym=a, settings=s) for a, s in mods])
+
+    assert speed(("NC", {})) is None  # the usual one
+    assert speed(("NC", {"speed_change": 1.25})) == 1.25
+    assert speed(("NC", {"speed_change": 1.25}), ("TW", {})) == 1.0
+    assert speed(("WU", {})) == 2.0
 
 
 def test_timewarp_decides_how_long_a_play_took():
@@ -367,8 +379,7 @@ async def test_own_sets_are_in_the_browser_and_have_a_page(client, monkeypatch):
     ]
 
     async def lazer(path, **payload):
-        assert path == "bss_maps"
-        return {"maps": rows}
+        return {"maps": rows} if path == "bss_maps" else {}
 
     async def mirror(url, **params):
         return [{"id": 1, "beatmaps": []}] if url.endswith("/search") else None
