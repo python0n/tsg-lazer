@@ -139,7 +139,8 @@ def fake_data(monkeypatch: pytest.MonkeyPatch, fake_bancho: FakeBancho) -> list:
             if args.get("id", 3) != 3 or args.get("name", "Player One") != "Player One":
                 return None
             info = {
-                "id": 3, "name": "Player One", "priv": 3, "country": "pl", "preferred_mode": 0,
+                "id": 3, "name": "Player One", "priv": 19, "country": "pl", "preferred_mode": 0,
+                "clan_id": 2,
                 "creation_time": 1766623489, "latest_activity": 1797887319,
             }
             stats = {str(m): {**_STATS, "rank": 4, "country_rank": 4} for m in range(4)}
@@ -154,9 +155,30 @@ def fake_data(monkeypatch: pytest.MonkeyPatch, fake_bancho: FakeBancho) -> list:
             return {"count": 1, "scores": [row], "own": {"position": 1, "score": row}}
         if path.endswith("profile_counts"):
             return {
-                "counts": {"best": 830}, "months": [{"month": "2026-12-01", "plays": 256}],
+                "counts": {"best": 830, "firsts": 3}, "months": [{"month": "2026-12-01", "plays": 256}],
                 "followers": 7, "ranks": [0] * 80 + [5] * 9 + [0],
+                "medals": [{"id": 21, "file": "osu-combo-500", "name": "500 Combo", "desc": "d"}],
+                "maps": [
+                    {"set_id": 1, "status": 2}, {"set_id": 1, "status": 0},
+                    {"set_id": 2, "status": 5},
+                ],
+                "badges": [
+                    {"image": "a.png", "caption": "I", "awarded_date": "11.11.2026", "link": None},
+                    {"image": "b.png", "caption": None, "awarded_date": "kiedyś", "link": "x"},
+                ],
+                "discord": "nick", "title": "title", "favourites": 2, "comments": 1,
+                "online": True,
             }
+        if path.endswith("get_clan"):
+            return {"id": 2, "name": "Taksiegra", "tag": "TSG"} if args["id"] == 2 else None
+        if path.endswith("search_players"):
+            return {"result": [{"id": 3, "name": "Player One"}]}
+        if path.endswith(("/favourites", "/favourite")):
+            return {"sets": [7, 8]}
+        if path.endswith("/comments"):
+            comment = {"id": 1, "userid": 3, "comment": "&lt;b&gt;hej&lt;/b&gt; [x](y)"}
+            user = {"name": "Player One", "country": "pl", "priv": 3}
+            return {"comments": [{**comment, **user, "version": "Expert"}]}
         if path.endswith(("/friends", "/friend")):
             kept = args.get("add", True) and args.get("friend_id", 3) == 3
             return {"friends": [{"id": 3, "mutual": True}] if kept else []}

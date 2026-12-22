@@ -1,13 +1,22 @@
 """User endpoints, read from bancho."""
 
+import logging
+from datetime import UTC
+from datetime import datetime
+
 from fastapi import APIRouter
 from fastapi import HTTPException
 from fastapi import Query
 from fastapi import Request
 from fastapi import status
 
+from app.api.deps import DbSession
+from app.models.user import User
 from app.services import bancho_data as data
+from app.services import maps
+from app.services.hub_state import get_hub_state_service
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 
 NOT_FOUND = HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
@@ -69,21 +78,60 @@ async def get_most_played(
     return await data.most_played(user_id, data.ruleset_id(player["playmode"]), limit, offset)
 
 
+@router.get("/users/{user_id}/beatmapsets/{section}")
+async def get_user_beatmapsets(
+    user_id: int,
+    section: str,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=100_000),
+) -> list[dict]:
+    if await data.profile(user_id) is None:
+        raise NOT_FOUND
+    return await maps.of_player(user_id, section, limit, offset)
+
+
 @router.get("/users/{user_id}/{kind}/{section}", include_in_schema=False)
 async def empty_section(user_id: int, kind: str, section: str) -> list:
-    """Uploaded maps, kudosu and the like: sections TSG has nothing for."""
+    """Kudosu and the like: sections TSG has nothing for."""
     return []
 
 
-@router.get("/users/{user_id}/recent_activity", include_in_schema=False)
-async def recent_activity(user_id: int) -> list:
-    return []
+@router.get("/users/{user_id}/recent_activity")
+async def recent_activity(
+    user_id: int,
+    limit: int = Query(5, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=100_000),
+) -> list[dict]:
+    player = await data.profile(user_id)
+    if player is None:
+        raise NOT_FOUND
+    return await data.recent_activity(
+        user_id, data.ruleset_id(player["playmode"]), limit, offset,
+    )
+
+
+async def _seen_in_lazer(db: DbSession, user: dict) -> dict:
+    """bancho knows only about stable; somebody playing lazer is online too."""
+    try:
+        presence = await (await get_hub_state_service()).get_presence(user["id"])
+    except Exception as e:  # noqa: BLE001 (redis; the profile matters more)
+        logger.warning("presence of %s: %r", user["id"], e)
+        presence = None
+    mirror = await db.get(User, user["id"])
+    if mirror is not None and mirror.last_visit is not None:
+        visit = mirror.last_visit.replace(tzinfo=UTC)
+        if visit > datetime.fromisoformat(user["last_visit"]):
+            user["last_visit"] = visit.isoformat()
+    user["is_online"] = user["is_online"] or presence is not None
+    return user
 
 
 @router.get("/users/{user_id}")
 @router.get("/users/{user_id}/", include_in_schema=False)
 @router.get("/users/{user_id}/{mode}")
-async def get_user(user_id: str, mode: str | None = None, key: str | None = Query(None)) -> dict:
+async def get_user(
+    db: DbSession, user_id: str, mode: str | None = None, key: str | None = Query(None),
+) -> dict:
     if key == "username" or not user_id.isdigit():
         found = await data.user_id_by_name(user_id.removeprefix("@"))
     else:
@@ -92,4 +140,4 @@ async def get_user(user_id: str, mode: str | None = None, key: str | None = Quer
     user = await data.profile(found, wanted, sections=True) if found else None
     if user is None:
         raise NOT_FOUND
-    return user
+    return await _seen_in_lazer(db, user)

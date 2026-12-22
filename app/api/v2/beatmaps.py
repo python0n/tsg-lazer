@@ -1,24 +1,29 @@
 """Beatmap and beatmapset endpoints."""
 
+import asyncio
 from datetime import UTC
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter
 from fastapi import Form
 from fastapi import HTTPException
 from fastapi import Path
 from fastapi import Query
+from fastapi import Request
 from fastapi import status
 from fastapi.responses import JSONResponse
 from fastapi.responses import RedirectResponse
 
 from app.api.deps import ActiveUser
 from app.api.deps import DbSession
+from app.api.deps import OptionalUser
 from app.api.v2.schemas import ScoreTokenResponse
 from app.core.config import get_settings
 from app.models.score import PlayToken
 from app.services import bancho_data
 from app.services import maps
+from app.services.bancho import BanchoUnavailable
 
 router = APIRouter()
 
@@ -39,6 +44,24 @@ async def lookup_beatmap(
     return found
 
 
+@router.get("/beatmaps")
+@router.get("/beatmaps/", include_in_schema=False)
+async def get_beatmaps(request: Request) -> dict:
+    """Several maps at once, for what others play and for multiplayer."""
+    ids = [int(i) for i in request.query_params.getlist("ids[]") if i.isdigit()][:50]
+    busy = asyncio.Semaphore(4)
+
+    async def one(map_id: int) -> dict | None:
+        async with busy:
+            try:
+                return await maps.lookup(map_id=map_id)
+            except BanchoUnavailable:
+                return None  # the others are still worth showing
+
+    found = await asyncio.gather(*map(one, dict.fromkeys(ids)))
+    return {"beatmaps": [entry for entry in found if entry is not None]}
+
+
 @router.get("/beatmaps/{beatmap_id}")
 async def get_beatmap(beatmap_id: int) -> dict:
     found = await maps.lookup(map_id=beatmap_id)
@@ -49,29 +72,45 @@ async def get_beatmap(beatmap_id: int) -> dict:
 
 @router.get("/beatmapsets/search")
 async def search_beatmapsets(
+    user: OptionalUser,
     q: str | None = Query(None, max_length=200),
     m: int | None = Query(None, ge=0, le=3),
     s: str = Query("leaderboard"),
     sort: str = Query("relevance_desc"),
     page: int = Query(1, alias="cursor[page]", ge=1, le=1000),
 ) -> dict:
-    return await maps.search(q, m, s, sort, page)
+    return await maps.search(q, m, s, sort, page, user.id if user else None)
 
 
 @router.get("/beatmapsets/lookup")
-async def lookup_beatmapset(beatmap_id: int) -> dict:
+async def lookup_beatmapset(user: OptionalUser, beatmap_id: int) -> dict:
     found = await maps.lookup(map_id=beatmap_id)
     if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Beatmapset not found")
-    return await get_beatmapset(found["beatmapset_id"])
+    return await get_beatmapset(user, found["beatmapset_id"])
 
 
 @router.get("/beatmapsets/{beatmapset_id}")
-async def get_beatmapset(beatmapset_id: int) -> dict:
+async def get_beatmapset(user: OptionalUser, beatmapset_id: int) -> dict:
     found = await maps.get_set(beatmapset_id)
     if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Beatmapset not found")
-    return found
+    own = await bancho_data.favourites(user.id) if user else []
+    return {**found, "has_favourited": beatmapset_id in own}
+
+
+@router.post("/beatmapsets/{beatmapset_id}/favourites")
+async def set_favourite(
+    user: ActiveUser,
+    beatmapset_id: int = Path(ge=1, le=2_147_483_647),
+    action: Literal["favourite", "unfavourite"] = Form(...),
+) -> dict:
+    """The same favourites as in stable."""
+    add = action == "favourite"
+    if add and await maps.get_set(beatmapset_id) is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Beatmapset not found")
+    await bancho_data.set_favourite(user.id, beatmapset_id, add=add)
+    return {}
 
 
 @router.get("/beatmapsets/{beatmapset_id}/download")

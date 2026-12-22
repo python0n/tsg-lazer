@@ -13,6 +13,7 @@ from app.api.v2 import rankings
 from app.api.v2 import rooms
 from app.api.v2 import scores
 from app.api.v2 import server
+from app.api.v2 import site
 from app.api.v2 import tags
 from app.api.v2 import users
 
@@ -25,6 +26,7 @@ router.include_router(me.router, tags=["Me"])
 router.include_router(users.router, tags=["Users"])
 router.include_router(beatmaps.router, tags=["Beatmaps"])
 router.include_router(scores.router, tags=["Scores"])
+router.include_router(site.router, tags=["Site"])  # before rankings: /rankings/kudosu
 router.include_router(rankings.router, tags=["Rankings"])
 router.include_router(server.router, tags=["Server"])
 router.include_router(rooms.router, tags=["Multiplayer"])

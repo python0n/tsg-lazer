@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC
 from datetime import datetime
+from datetime import timedelta
 
 import httpx
 from sqlalchemy import select
@@ -30,6 +31,8 @@ settings = get_settings()
 # how long an account answer is reused, so a restriction made on the website
 # reaches the lazer client within this time
 ACCOUNT_CACHE_TTL = 30.0
+
+VISIT_EVERY = timedelta(minutes=1)
 
 _client: httpx.AsyncClient | None = None
 _cache: dict[int, tuple[float, BanchoAccount | None]] = {}
@@ -136,9 +139,14 @@ async def sync_user(db: AsyncSession, account: BanchoAccount, *, visit: bool = F
         "is_supporter": bool(account.priv & int(Privileges.SUPPORTER | Privileges.PREMIUM)),
         "avatar_url": f"{settings.avatar_base_url.rstrip('/')}/{account.id}",
     }
-    # the client reads a missing last_visit as "this player hides their presence"
-    if visit or user is None or user.last_visit is None:
-        wanted["last_visit"] = datetime.now(UTC)
+    # the client reads a missing last_visit as "this player hides their presence";
+    # otherwise it is the last request, written once a minute at most
+    now = datetime.now(UTC)
+    if (
+        visit or user is None or user.last_visit is None
+        or now - user.last_visit.replace(tzinfo=UTC) > VISIT_EVERY
+    ):
+        wanted["last_visit"] = now
 
     if user is None:
         user = User(

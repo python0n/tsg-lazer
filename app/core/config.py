@@ -58,6 +58,13 @@ class Settings(BaseSettings):
     map_download_url: str = "https://c.example.com/d"
     bss_cover_url: str = "https://c.example.com/api/v1/bss/bg"
 
+    # the website: banners, badges, pages shown as the wiki, changelog
+    site_url: str = "https://osu.example.com"
+    changelog_url: str = "https://example.com/changelog/"
+    docs_path: str = "./docs"
+    # where players reach this server, for images made here
+    public_url: str = "https://lazer.example.com"
+
     # External URLs
     api_base_url: str = "https://taksiegra.ovh"
     website_url: str = "https://taksiegra.ovh"

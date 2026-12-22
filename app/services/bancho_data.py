@@ -17,6 +17,7 @@ from app.core.privileges import Privileges
 from app.core.privileges import is_admin
 from app.core.privileges import is_staff
 from app.services.bancho import _get_client
+from app.services import site
 from app.services.bancho import BanchoUnavailable
 from app.usecases.performance import Mods
 from app.usecases.performance import mods_to_bitmask
@@ -30,6 +31,8 @@ PLAYER_CACHE_TTL = 15.0
 
 _players: dict[int, tuple[float, dict | None]] = {}
 _counts: dict[tuple[int, int], tuple[float, dict]] = {}
+CLAN_CACHE_TTL = 600.0
+_clans: dict[int, tuple[float, dict | None]] = {}
 # bancho has few connections to redis, a long friend list at once takes them all
 _player_requests = asyncio.Semaphore(3)
 
@@ -74,8 +77,21 @@ def _date(value: str | int) -> str:
     return value if value.endswith("Z") or "+" in value else f"{value}Z"
 
 
-def user_compact(user_id: int, name: str, country: str, priv: int = 0) -> dict:
+def clan(row: dict) -> dict | None:
+    """A clan as a team; rows of leaderboards have it as clan_id, clan_name, clan_tag."""
+    if not row.get("clan_id") or not row.get("clan_name"):
+        return None
+    return {
+        "id": row["clan_id"], "name": row["clan_name"], "short_name": row["clan_tag"],
+        "flag_url": site.flag_url(row["clan_id"], row["clan_tag"]),
+    }
+
+
+def user_compact(
+    user_id: int, name: str, country: str, priv: int = 0, team: dict | None = None,
+) -> dict:
     code = country.upper()
+    supporter = bool(priv & int(Privileges.SUPPORTER | Privileges.PREMIUM))
     return {
         "id": user_id,
         "username": name,
@@ -84,7 +100,9 @@ def user_compact(user_id: int, name: str, country: str, priv: int = 0) -> dict:
         "country": {"code": code, "name": code},
         "is_active": True,
         "is_bot": False,
-        "is_supporter": bool(priv & int(Privileges.SUPPORTER | Privileges.PREMIUM)),
+        "is_supporter": supporter,
+        "support_level": int(supporter),
+        "team": team,
     }
 
 
@@ -283,6 +301,20 @@ async def _profile_counts(user_id: int, mode: int) -> dict:
     return answer
 
 
+async def clan_by_id(clan_id: int) -> dict | None:
+    if not clan_id:
+        return None
+    cached = _clans.get(clan_id)
+    if cached is None or cached[0] <= time.monotonic():
+        row = await _v1("get_clan", id=clan_id)
+        found = (
+            clan({"clan_id": row["id"], "clan_name": row["name"], "clan_tag": row["tag"]})
+            if row else None
+        )
+        cached = _clans[clan_id] = (time.monotonic() + CLAN_CACHE_TTL, found)
+    return cached[1]
+
+
 def _all_statistics(player: dict) -> dict[str, dict]:
     return {
         name: statistics(player["stats"][str(mode)], mode)
@@ -291,18 +323,23 @@ def _all_statistics(player: dict) -> dict[str, dict]:
     }
 
 
-def _user(player: dict, mode: int) -> dict:
+async def _user(player: dict, mode: int) -> dict:
     info = player["info"]
     everything = _all_statistics(player)
     return {
-        **user_compact(info["id"], info["name"], info["country"], info["priv"]),
+        **user_compact(
+            info["id"], info["name"], info["country"], info["priv"],
+            await clan_by_id(info.get("clan_id", 0)),
+        ),
         "is_admin": is_admin(info["priv"]),
         "is_staff": is_staff(info["priv"]),
         "is_restricted": False,
         "playmode": RULESETS[mode],
         "join_date": _date(info["creation_time"]),
         "last_visit": _date(info["latest_activity"]),
-        "cover_url": None,
+        "cover_url": await site.cover_url(
+            info["id"], has_banner=bool(info["priv"] & int(Privileges.SUPPORTER)),
+        ),
         # the client draws only the sections named here
         "profile_order": ["top_ranks", "historical"],
         "statistics": everything.get(RULESETS[mode]),
@@ -321,7 +358,7 @@ async def profile(user_id: int, mode: int | None = None, *, sections: bool = Fal
         return None
     if mode is None:
         mode = player["info"]["preferred_mode"] % 4
-    result = _user(player, mode)
+    result = await _user(player, mode)
     if sections:
         extra = await _profile_counts(user_id, mode)
         counts = extra.get("counts", {})
@@ -336,6 +373,7 @@ async def profile(user_id: int, mode: int | None = None, *, sections: bool = Fal
                 {"start_date": m["month"], "count": m["plays"]} for m in extra.get("months", [])
             ],
         }
+        result |= _site_profile(extra, result)
         ranks = extra.get("ranks") or []
         if ranks and result["statistics"]:
             # the website writes today's rank once a day
@@ -343,6 +381,81 @@ async def profile(user_id: int, mode: int | None = None, *, sections: bool = Fal
             history = {"mode": RULESETS[mode], "data": ranks}
             result["rank_history"] = result["statistics"]["rank_history"] = history
     return result
+
+
+# sections with uploaded maps, by the status of a set
+MAP_SECTIONS = {
+    "ranked": ("ranked", "approved"), "loved": ("loved",),
+    "pending": ("pending", "qualified"), "graveyard": ("graveyard",),
+}
+MAP_STATUS_ORDER = ("ranked", "approved", "loved", "qualified", "pending", "graveyard")
+
+
+def set_status(statuses: set[str]) -> str:
+    """A set takes its status from the best of its difficulties."""
+    return next((status for status in MAP_STATUS_ORDER if status in statuses), "pending")
+
+
+def _awarded(value: str | None, fallback: str) -> str:
+    """The website keeps the date of a badge as it was typed, day first."""
+    try:
+        return datetime.strptime(value or "", "%d.%m.%Y").replace(tzinfo=UTC).isoformat()
+    except ValueError:
+        return fallback
+
+
+def _site_profile(extra: dict, user: dict) -> dict:
+    """The part of a profile that players set on the website or get for playing."""
+    joined = user["join_date"]
+    sets: dict[int, set[str]] = {}
+    for row in extra.get("maps", []):
+        sets.setdefault(row["set_id"], set()).add(MAP_STATUS.get(row["status"], "graveyard"))
+    uploaded = [set_status(statuses) for statuses in sets.values()]
+    maps = {
+        name: sum(status in wanted for status in uploaded)
+        for name, wanted in MAP_SECTIONS.items()
+    } | {"favourite": extra.get("favourites", 0)}
+    title = extra.get("title")
+    has = {
+        "recent_activity": user["scores_first_count"],
+        "medals": extra.get("medals"),
+        "beatmaps": any(maps.values()),
+    }
+    return {
+        "user_achievements": [
+            {
+                # bancho does not know when; nobody sees the date, but the client wants one
+                "achievement_id": medal["id"], "achieved_at": joined,
+                "slug": medal["file"], "name": medal["name"], "description": medal["desc"],
+            }
+            for medal in extra.get("medals", [])
+        ],
+        "badges": [
+            {
+                "awarded_at": _awarded(badge["awarded_date"], joined),
+                "description": badge["caption"] or "",
+                "image_url": site.badge_url(badge["image"]),
+                "image@2x_url": site.badge_url(badge["image"]),
+                "url": badge["link"] or "",
+            }
+            for badge in extra.get("badges", [])
+        ],
+        "groups": [
+            {
+                "id": 1, "identifier": "tsg", "name": title, "short_name": title,
+                "colour": "#ff66ab", "has_listing": False, "has_playmodes": False,
+                "is_probationary": False, "playmodes": None,
+            },
+        ] if title else [],
+        "discord": extra.get("discord"),
+        "comments_count": extra.get("comments", 0),
+        "is_online": extra.get("online", False),
+        **{f"{name}_beatmapset_count": count for name, count in maps.items()},
+        "profile_order": [
+            name for name in ("recent_activity", "top_ranks", "medals", "historical", "beatmaps")
+            if has.get(name, True)
+        ],
+    }
 
 
 async def users(ids: list[int], mode: int | None = None) -> list[dict]:
@@ -398,7 +511,8 @@ async def player_scores(user_id: int, mode: int, scope: str, limit: int, offset:
     if player is None:
         return []
     info = player["info"]
-    user = user_compact(info["id"], info["name"], info["country"], info["priv"])
+    team = await clan_by_id(info.get("clan_id", 0))
+    user = user_compact(info["id"], info["name"], info["country"], info["priv"], team)
     answer = await _lazer(
         "player_scores", user_id=user_id, mode=mode, scope=scope, limit=limit, offset=offset,
     )
@@ -410,6 +524,42 @@ async def player_scores(user_id: int, mode: int, scope: str, limit: int, offset:
         }
         for row in answer.get("scores", [])
     ]
+
+
+async def recent_activity(user_id: int, mode: int, limit: int, offset: int) -> list[dict]:
+    """First places the player holds now, by the date of the play."""
+    return [
+        {
+            "id": entry["id"],
+            "createdAt": entry["ended_at"],
+            "type": "rank",
+            "scoreRank": entry["rank"],
+            "rank": 1,
+            "mode": RULESETS[entry["ruleset_id"]],
+            "beatmap": {
+                "title": f"{entry['beatmapset']['artist']} - {entry['beatmapset']['title']} "
+                         f"[{entry['beatmap']['version']}]",
+                "url": f"/b/{entry['beatmap']['id']}",
+            },
+            "user": {"username": entry["user"]["username"], "url": f"/u/{user_id}"},
+        }
+        for entry in await player_scores(user_id, mode, "firsts", limit, offset)
+    ]
+
+
+async def favourites(user_id: int) -> list[int]:
+    return (await _lazer("favourites", user_id=user_id)).get("sets", [])
+
+
+async def set_favourite(user_id: int, set_id: int, *, add: bool) -> list[int]:
+    answer = await _lazer("favourite", user_id=user_id, set_id=set_id, add=add)
+    for mode in range(9):  # the number on the profile changed
+        _counts.pop((user_id, mode), None)
+    return answer.get("sets", [])
+
+
+async def comments(set_id: int) -> list[dict]:
+    return (await _lazer("comments", set_id=set_id)).get("comments", [])
 
 
 async def most_played(user_id: int, mode: int, limit: int, offset: int) -> list[dict]:
@@ -460,7 +610,8 @@ async def map_scores(
     answer = await _lazer("map_scores", **payload)
 
     def convert(row: dict) -> dict:
-        return score(row, map_id, user=user_compact(row["userid"], row["name"], row["country"]))
+        user = user_compact(row["userid"], row["name"], row["country"], team=clan(row))
+        return score(row, map_id, user=user)
 
     own = answer.get("own")
     return {
@@ -480,7 +631,9 @@ async def rankings(mode: int, sort: str, page: int, size: int, country: str | No
     ranking = []
     for position, row in enumerate(rows[:size], start=(page - 1) * size + 1):
         entry = statistics({**row, "rank": position}, mode)
-        entry["user"] = user_compact(row["player_id"], row["name"], row["country"])
+        entry["user"] = user_compact(
+            row["player_id"], row["name"], row["country"], team=clan(row),
+        )
         ranking.append(entry)
     more = len(rows) > size
     return {
@@ -553,4 +706,8 @@ async def submit(payload: dict) -> dict:
     for mode in range(9):
         _counts.pop((row["userid"], mode), None)
     user = user_compact(row["userid"], row["name"], row["country"])
-    return {**score(row, answer["map_id"], user=user), "position": answer["position"]}
+    return {
+        **score(row, answer["map_id"], user=user),
+        "position": answer["position"],
+        "medals": answer.get("medals", []),
+    }

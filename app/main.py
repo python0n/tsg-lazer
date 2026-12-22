@@ -24,6 +24,7 @@ from app.core.database import close_db
 from app.core.database import init_db
 from app.services import bancho
 from app.services import maps
+from app.services import site
 from app.services.hub_state import close_hub_state_service
 from app.services.hub_state import get_hub_state_service
 
@@ -58,6 +59,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info("Redis hub state service closed")
     await bancho.close()
     await maps.close()
+    await site.close()
     await close_db()
     logger.info("Database connections closed")
 
@@ -152,16 +154,6 @@ async def get_seasonal_backgrounds() -> dict:
     """Get seasonal backgrounds."""
     # ends_at must be a valid ISO 8601 datetime - C# DateTimeOffset can't be null
     return {"backgrounds": [], "ends_at": "2099-12-31T23:59:59+00:00"}
-
-
-@app.get("/api/v2/news")
-async def get_news() -> dict:
-    """Get news posts."""
-    return {
-        "news_posts": [],
-        "news_sidebar": {"current_year": 2024, "years": [2024]},
-        "cursor_string": None,
-    }
 
 
 @app.exception_handler(bancho.BanchoUnavailable)

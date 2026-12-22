@@ -23,6 +23,11 @@ from app.services import bancho_data
 router = APIRouter()
 
 
+@router.get("/me/beatmapset-favourites")
+async def get_favourites(user: CurrentUser) -> dict:
+    return {"beatmapset_ids": await bancho_data.favourites(user.id)}
+
+
 @router.get("/me")
 @router.get("/me/", include_in_schema=False)
 @router.get("/me/{mode}")
@@ -34,7 +39,6 @@ async def get_current_user(user: CurrentUser, mode: str | None = None) -> dict:
     # the column has no zone, it is UTC and has to say so
     visit = (user.last_visit or datetime.now(UTC)).replace(tzinfo=UTC)
     return profile | {
-        "cover_url": user.cover_url,
         "last_visit": visit.isoformat(),
         # opens the friend, country and mod leaderboards; stable has them open for everyone too
         "is_supporter": True,

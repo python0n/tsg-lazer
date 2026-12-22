@@ -17,6 +17,7 @@ from app.api.deps import ActiveUser
 from app.api.deps import DbSession
 from app.api.deps import OptionalUser
 from app.api.hubs.spectator import send_user_score_processed
+from app.api.v2.notifications import send_medal
 from app.api.v2.schemas import ScoreSubmissionRequest
 from app.core.config import get_settings
 from app.models.score import PlayToken
@@ -73,10 +74,12 @@ def _error(message: str, code: int = status.HTTP_422_UNPROCESSABLE_ENTITY) -> JS
     return JSONResponse(status_code=code, content={"error": message})
 
 
-async def _tell_processed(user_id: int, score_id: int) -> None:
+async def _tell_processed(user_id: int, score_id: int, medals: list[dict]) -> None:
     """The client starts waiting for this only after it gets the answer with the score."""
     await asyncio.sleep(1.5)
     await send_user_score_processed(user_id, score_id)
+    for medal in medals:
+        await send_medal(user_id, medal)
 
 
 @router.put("/beatmaps/{beatmap_id}/solo/scores/{token_id}", response_model=None)
@@ -117,7 +120,8 @@ async def submit_score(
     await db.execute(
         update(PlayToken).where(PlayToken.id == token_id).values(score_id=saved["id"]),
     )
-    task = asyncio.create_task(_tell_processed(user.id, saved["id"]))
+    medals = saved.pop("medals", [])
+    task = asyncio.create_task(_tell_processed(user.id, saved["id"], medals))
     _background.add(task)
     task.add_done_callback(_background.discard)
     return saved

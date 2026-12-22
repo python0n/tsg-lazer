@@ -60,6 +60,7 @@ services:
       - lazer-gateway
     volumes:
       - ./data:/app/data
+      - ${DOCS_DIR:-./docs}:/app/docs:ro
     logging:
       driver: json-file
       options:

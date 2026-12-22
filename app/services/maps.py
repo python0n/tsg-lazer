@@ -25,8 +25,6 @@ CACHE_MAX = 2000
 PAGE_SIZE = 50
 BSS_SET_ID_MIN = 1_073_741_824
 
-# the order a set takes its status from: the best of its difficulties
-_STATUS_ORDER = ("ranked", "approved", "loved", "qualified", "pending", "graveyard")
 _SEARCH_STATUS = {
     "ranked": 1, "qualified": 3, "loved": 4, "pending": 0, "wip": -1, "graveyard": -2,
 }
@@ -68,7 +66,7 @@ def _bss_set(rows: list[dict]) -> dict:
     updated = max(entry["last_updated"] for entry in beatmaps)
     return {
         **bancho_data.beatmapset(first),
-        "status": next((s for s in _STATUS_ORDER if s in statuses), "pending"),
+        "status": bancho_data.set_status(statuses),
         "covers": {
             f"{name}{size}": base for name in ("cover", "card", "list") for size in ("", "@2x")
         },
@@ -82,7 +80,7 @@ def _bss_set(rows: list[dict]) -> dict:
         "storyboard": False,
         "source": "",
         "tags": "",
-        "user_id": 0,
+        "user_id": first.get("owner_id") or 0,
         "submitted_date": updated,
         "last_updated": updated,
         "ranked_date": None,
@@ -90,7 +88,7 @@ def _bss_set(rows: list[dict]) -> dict:
         "genre": {"id": 1, "name": "Unspecified"},
         "language": {"id": 1, "name": "Unspecified"},
         "ratings": [0] * 11,
-        "beatmaps": [{**entry, "user_id": 0} for entry in beatmaps],
+        "beatmaps": [{**entry, "user_id": first.get("owner_id") or 0} for entry in beatmaps],
     }
 
 
@@ -175,12 +173,36 @@ async def get_set(set_id: int) -> dict | None:
         for entry, status in zip(described["beatmaps"], found, strict=True)
     ]
     statuses = {entry["status"] for entry in beatmaps}
-    best = next((s for s in _STATUS_ORDER if s in statuses), described["status"])
+    best = bancho_data.set_status(statuses) if statuses else described["status"]
     return {**described, "beatmaps": beatmaps, "status": best}
+
+
+async def many(set_ids: list[int]) -> list[dict]:
+    """Descriptions of sets, without those nobody knows."""
+    busy = asyncio.Semaphore(8)
+
+    async def one(set_id: int) -> dict | None:
+        async with busy:
+            return await _described_set(set_id)
+
+    return [found for found in await asyncio.gather(*map(one, set_ids)) if found is not None]
+
+
+async def of_player(user_id: int, section: str, limit: int, offset: int) -> list[dict]:
+    """Favourites or maps uploaded here, for a profile."""
+    if section == "favourite":
+        found = (await bancho_data.favourites(user_id))[offset : offset + limit]
+        return [{**entry, "has_favourited": False} for entry in await many(found)]
+    wanted = bancho_data.MAP_SECTIONS.get(section)
+    if wanted is None:
+        return []
+    own = [entry for entry in await _bss_sets(owner_id=user_id) if entry["status"] in wanted]
+    return own[offset : offset + limit]
 
 
 async def search(
     query: str | None, mode: int | None, category: str, sort: str, page: int,
+    user_id: int | None = None,
 ) -> dict:
     """The map browser. Statuses here are the official ones.
 
@@ -188,7 +210,20 @@ async def search(
     """
     nothing = {"beatmapsets": [], "cursor": None, "total": 0}
     if category in ("favourites", "mine"):
-        return nothing
+        if user_id is None or page > 1:
+            return nothing
+        if category == "mine":
+            found = await _bss_sets(owner_id=user_id, query=(query or "")[:100], mode=mode)
+        else:
+            words = (query or "").lower().split()
+            found = [
+                entry for entry in await many((await bancho_data.favourites(user_id))[:200])
+                if all(
+                    word in f"{entry['artist']} {entry['title']} {entry['creator']}".lower()
+                    for word in words
+                ) and (mode is None or any(b["mode_int"] == mode for b in entry["beatmaps"]))
+            ]
+        return {**nothing, "beatmapsets": found, "total": len(found)}
 
     params: dict[str, Any] = {
         "q": query or "", "amount": PAGE_SIZE, "offset": (page - 1) * PAGE_SIZE,

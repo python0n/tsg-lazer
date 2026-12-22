@@ -3,6 +3,8 @@
 import asyncio
 import json
 import logging
+from datetime import UTC
+from datetime import datetime
 
 from fastapi import APIRouter
 from fastapi import Request
@@ -14,6 +16,33 @@ from app.api.hubs.base import authenticate
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+_connected: dict[int, set[WebSocket]] = {}
+
+
+async def send_medal(user_id: int, medal: dict) -> None:
+    """The client shows the medal on the whole screen when it gets this."""
+    message = json.dumps({
+        "event": "new",
+        "data": {
+            "id": 0,
+            "name": "user_achievement_unlock",
+            "created_at": datetime.now(UTC).isoformat(),
+            "object_type": "achievement",
+            "object_id": medal["id"],
+            "source_user_id": user_id,
+            "is_read": False,
+            "details": {
+                "achievement_id": medal["id"], "slug": medal["file"], "title": medal["name"],
+                "description": medal["desc"], "user_id": user_id,
+            },
+        },
+    })
+    for websocket in list(_connected.get(user_id, ())):
+        try:
+            await websocket.send_text(message)
+        except Exception as e:  # noqa: BLE001 (it is just closing)
+            logger.info("medal not shown to %s: %r", user_id, e)
 
 
 @router.get("/notifications")
@@ -48,11 +77,13 @@ async def notifications_websocket(websocket: WebSocket) -> None:
     - Messages are JSON objects with: event, data, error
     - No handshake required, just send/receive JSON
     """
-    if await authenticate(websocket) is None:
+    account = await authenticate(websocket)
+    if account is None:
         await websocket.close(code=1008)
         return
 
     await websocket.accept()
+    _connected.setdefault(account.id, set()).add(websocket)
     logger.info("Notifications WebSocket connected")
 
     try:
@@ -91,4 +122,8 @@ async def notifications_websocket(websocket: WebSocket) -> None:
     except Exception as e:
         logger.exception(f"Notifications WebSocket error: {e}")
     finally:
+        own = _connected.get(account.id, set())
+        own.discard(websocket)
+        if not own:
+            _connected.pop(account.id, None)
         logger.info("Notifications WebSocket connection closed")
