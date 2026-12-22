@@ -23,7 +23,7 @@ router = APIRouter()
 
 NOT_FOUND = HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 MAX_IDS = 50
-Variant = Literal["normal", "relax", "autopilot"]
+Variant = Literal["normal", "relax", "autopilot", "cheat", "cheatrelax"]
 
 
 def _ids(request: Request) -> list[int]:

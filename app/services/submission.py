@@ -44,11 +44,27 @@ async def _convert(payload: dict) -> dict:
     return response.json()
 
 
-def played_seconds(frames: list[list[float | None]], mods: set[str]) -> float:
+def cheat_speed(mods: list) -> float | None:
+    """The speed set with Timewarp, None without it."""
+    timewarp = next((mod for mod in mods if mod.acronym == "TW"), None)
+    if timewarp is None:
+        return None
+    try:
+        speed = float((timewarp.settings or {}).get("speed_change", 1.0))
+    except (TypeError, ValueError):
+        speed = 0.0
+    if not 0.5 <= speed <= 2.0:
+        raise Refused("Timewarp works only from 0.5x to 2x")
+    return speed
+
+
+def played_seconds(
+    frames: list[list[float | None]], mods: set[str], speed: float | None = None,
+) -> float:
     """Real time of the play. A longer gap is a skipped intro or break, not playing."""
     times = [frame[0] or 0.0 for frame in frames]
     steps = (after - before for before, after in zip(times, times[1:], strict=False))
-    rate = next((value for name, value in RATES.items() if name in mods), 1.0)
+    rate = speed or next((value for name, value in RATES.items() if name in mods), 1.0)
     return sum(step for step in steps if 0 < step < 500) / 1000 / rate
 
 
@@ -78,7 +94,7 @@ def _check_play(
 
     created = token.created_at.replace(tzinfo=token.created_at.tzinfo or UTC)
     took = (now - created).total_seconds()
-    played = played_seconds(recording.frames, mods)
+    played = played_seconds(recording.frames, mods, cheat_speed(sent.mods))
     if played > took + TIME_TOLERANCE:
         logger.warning(
             "play %s of user %s: %.0f s of replay in %.0f s", token.id, token.user_id, played, took,
@@ -140,6 +156,8 @@ async def save(user: User, token: PlayToken, sent: ScoreSubmissionRequest) -> di
             "user_id": user.id,
             "map_md5": token.beatmap_md5,
             "mode": token.ruleset_id,
+            "cheat": any(mod.acronym in bancho_data.CHEAT_MODS for mod in sent.mods),
+            "speed": cheat_speed(sent.mods),
             "passed": sent.passed,
             "grade": converted["grade"] if sent.passed else "F",
             "time_elapsed": int(played * 1000),

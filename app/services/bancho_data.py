@@ -41,8 +41,15 @@ def ruleset_id(name: str | None) -> int:
     return RULESETS.index(name) if name in RULESETS else 0
 
 
+# plays with the cheat mods of the TSG client; the second one also with the relax mod
+CHEAT_MODES = {"cheat": 12, "cheatrelax": 16}
+CHEAT_MODS = {"AA", "RXC", "TW", "HDR", "FLR", "ARC"}
+
+
 def variant_mode(ruleset: int, variant: str | None) -> int | None:
-    """The mode of bancho for relax or autopilot, None where TSG has no such ranking."""
+    """The mode of bancho for a variant, None where TSG has no such ranking."""
+    if variant in CHEAT_MODES:
+        return CHEAT_MODES[variant] if ruleset == 0 else None
     if variant == "relax":
         return ruleset + 4 if ruleset < 3 else None
     if variant == "autopilot":
@@ -51,6 +58,9 @@ def variant_mode(ruleset: int, variant: str | None) -> int | None:
 
 
 def variant_name(mode: int) -> str:
+    for name, cheat_mode in CHEAT_MODES.items():
+        if mode == cheat_mode:
+            return name
     return "normal" if mode < 4 else "autopilot" if mode == 8 else "relax"
 
 
@@ -288,6 +298,13 @@ def score(row: dict, beatmap_id: int, *, user: dict | None = None) -> dict:
 # --- what the endpoints use -----------------------------------------------
 
 
+# bancho has no row for a player before the first play with cheats
+NOTHING_PLAYED = dict.fromkeys(
+    ("rscore", "tscore", "pp", "acc", "plays", "playtime", "max_combo",
+     "xh_count", "x_count", "sh_count", "s_count", "a_count"), 0,
+)
+
+
 async def _player(user_id: int) -> dict | None:
     if user_id < 3:
         return None
@@ -358,7 +375,9 @@ async def _user(player: dict, mode: int) -> dict:
         # the client draws only the sections named here
         "profile_order": ["top_ranks", "historical"],
         "statistics": (
-            statistics(player["stats"][str(mode)], mode) if str(mode) in player["stats"] else None
+            statistics(player["stats"][str(mode)], mode) if str(mode) in player["stats"]
+            else statistics(NOTHING_PLAYED, mode) if mode in CHEAT_MODES.values()
+            else None
         ),
         "statistics_rulesets": everything,
     }
@@ -614,10 +633,20 @@ async def most_played(user_id: int, mode: int, limit: int, offset: int) -> list[
 async def map_scores(
     map_id: int, mode: int, viewer: Any, *, limit: int = 50,
     mod_names: list[str] | None = None, country_only: bool = False, friends_only: bool = False,
+    variant: str | None = None,
 ) -> dict:
     wanted = None
-    if mod_names:
-        names = {name.upper() for name in mod_names}
+    names = {name.upper() for name in mod_names or ()} - CHEAT_MODS
+    if variant in ("relax", "autopilot"):
+        names.add("RX" if variant == "relax" else "AP")
+    if variant in CHEAT_MODES:
+        found = variant_mode(mode, variant)
+        if found is None:
+            return {"score_count": 0, "scores": [], "user_score": None}
+        mode = found
+        if names - {"RX", "CL"}:
+            wanted = mods_to_bitmask([{"acronym": name} for name in names])
+    elif names:
         # relax and autopilot are separate leaderboards here
         if "RX" in names and mode != 3:
             mode += 4

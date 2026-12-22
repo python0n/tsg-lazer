@@ -39,6 +39,7 @@ async def get_beatmap_scores(
     mode: str | None = Query(None),
     type: str = Query("global"),
     limit: int = Query(50, ge=1, le=100),
+    variant: str | None = Query(None),
 ) -> dict:
     """The leaderboard of a map, the same one players see in stable."""
     if type not in ("global", "country", "friend") or (type == "friend" and user is None):
@@ -52,6 +53,7 @@ async def get_beatmap_scores(
         mod_names=request.query_params.getlist("mods[]"),
         country_only=type == "country",
         friends_only=type == "friend",
+        variant=variant,
     )
 
 

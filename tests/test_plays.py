@@ -238,6 +238,39 @@ async def test_score_is_saved_once(client, server):
     assert len(server["submitted"]) == 1
 
 
+@pytest.mark.parametrize(
+    ("mods", "cheat", "speed"),
+    [
+        ([{"acronym": "HD"}], False, None),
+        ([{"acronym": "HD"}, {"acronym": "HDR"}], True, None),
+        ([{"acronym": "NC"}, {"acronym": "TW"}], True, 1.0),
+        ([{"acronym": "TW", "settings": {"speed_change": 0.6}}, {"acronym": "RX"}], True, 0.6),
+        ([{"acronym": "TW", "settings": {"speed_change": 5}}], None, None),
+        ([{"acronym": "TW", "settings": {"speed_change": "x"}}], None, None),
+    ],
+)
+async def test_cheats_are_marked(client, server, mods, cheat, speed):
+    headers = await _login(client)
+    token = (await _token(client, headers)).json()["id"]
+    replays.begin(3, token, _state(tuple(mod["acronym"] for mod in mods)))
+    replays.add(3, token, _bundle(100, 5, combo=5))
+    answer = await client.put(
+        f"/api/v2/beatmaps/{MAP_ID}/solo/scores/{token}", json=BODY | {"mods": mods}, headers=headers,
+    )
+    if cheat is None:
+        assert answer.status_code == 422 and "Timewarp" in answer.json()["error"]
+        assert server["submitted"] == []
+        return
+    (sent,) = server["submitted"]
+    assert (sent["cheat"], sent["speed"]) == (cheat, speed)
+    assert sent["lazer"]["mods"] == mods  # with the settings, to show on the score
+
+
+def test_timewarp_decides_how_long_a_play_took():
+    frames = [[t, 0.0, 0.0, 0] for t in (0, 100, 200)]
+    assert submission.played_seconds(frames, {"NC", "TW"}, 0.5) == pytest.approx(0.4)
+
+
 async def test_test_mode_counts_but_saves_nothing(client, server, monkeypatch, tmp_path):
     from app.core.config import get_settings
 

@@ -83,12 +83,22 @@ public static class Conversion
         "FI", "MR", "1K", "2K", "3K", "4K", "5K", "6K", "7K", "8K", "9K",
     };
 
+    // cheats of the TSG client: played openly, saved in rankings of their own.
+    // they change nothing in how a play is counted, so only the replay file knows about them
+    private static readonly HashSet<string> cheats = new HashSet<string> { "AA", "RXC", "TW", "HDR", "FLR", "ARC" };
+
     public static ConversionResult Convert(ConversionRequest request)
     {
+        bool cheating = request.Mods.Any(m => cheats.Contains(m.Acronym));
+        if (cheating && request.RulesetId != 0)
+            return refuse("cheats work only in osu!");
+        if (cheating && request.Mods.Any(m => m.Acronym == "AP"))
+            return refuse("there is no ranking for cheats with Autopilot");
+
         var ruleset = LegacyMap.CreateRuleset(request.RulesetId);
         var mods = new List<Mod>();
 
-        foreach (var apiMod in request.Mods)
+        foreach (var apiMod in request.Mods.Where(m => !cheats.Contains(m.Acronym)))
         {
             var mod = apiMod.ToMod(ruleset);
             if (mod is UnknownMod || !allowed.Contains(mod.Acronym) || (mod is ModMirror && request.RulesetId != 3))
@@ -170,6 +180,10 @@ public static class Conversion
             ScoreInfo = info,
             Replay = new Replay { Frames = frames.Cast<osu.Game.Rulesets.Replays.ReplayFrame>().ToList() },
         };
+
+        // with the settings of the cheats, so the replay looks the same as the play did
+        if (cheating)
+            info.APIMods = request.Mods;
 
         using var stream = new MemoryStream();
         new LegacyScoreEncoder(score, beatmap).Encode(stream, true);
