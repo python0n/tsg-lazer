@@ -3,6 +3,7 @@
 import logging
 from datetime import UTC
 from datetime import datetime
+from typing import Literal
 
 from fastapi import APIRouter
 from fastapi import HTTPException
@@ -21,6 +22,7 @@ router = APIRouter()
 
 NOT_FOUND = HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 MAX_IDS = 50
+Variant = Literal["normal", "relax", "autopilot"]
 
 
 def _ids(request: Request) -> list[int]:
@@ -53,29 +55,41 @@ async def search_users(
     return await data.search(query.strip(), limit)
 
 
+async def _shown_mode(user_id: int, mode: str | None, variant: str | None) -> int | None:
+    """The mode a profile is open in; older clients do not say it."""
+    player = await data.profile(user_id)
+    if player is None:
+        raise NOT_FOUND
+    return data.variant_mode(data.ruleset_id(mode or player["playmode"]), variant)
+
+
 @router.get("/users/{user_id}/scores/{scope}")
 async def get_user_scores(
     user_id: int,
     scope: str,
     mode: str | None = Query(None),
+    variant: Variant | None = Query(None),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0, le=100_000),
 ) -> list[dict]:
     if scope not in ("best", "firsts", "recent", "pinned"):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Invalid score type")
-    return await data.player_scores(user_id, data.ruleset_id(mode), scope, limit, offset)
+    found = data.variant_mode(data.ruleset_id(mode), variant)
+    if found is None:
+        return []
+    return await data.player_scores(user_id, found, scope, limit, offset)
 
 
 @router.get("/users/{user_id}/beatmapsets/most_played")
 async def get_most_played(
     user_id: int,
+    mode: str | None = Query(None),
+    variant: Variant | None = Query(None),
     limit: int = Query(50, ge=1, le=100),
     offset: int = Query(0, ge=0, le=100_000),
 ) -> list[dict]:
-    player = await data.profile(user_id)
-    if player is None:
-        raise NOT_FOUND
-    return await data.most_played(user_id, data.ruleset_id(player["playmode"]), limit, offset)
+    found = await _shown_mode(user_id, mode, variant)
+    return await data.most_played(user_id, found, limit, offset) if found is not None else []
 
 
 @router.get("/users/{user_id}/beatmapsets/{section}")
@@ -99,15 +113,13 @@ async def empty_section(user_id: int, kind: str, section: str) -> list:
 @router.get("/users/{user_id}/recent_activity")
 async def recent_activity(
     user_id: int,
+    mode: str | None = Query(None),
+    variant: Variant | None = Query(None),
     limit: int = Query(5, ge=1, le=100),
     offset: int = Query(0, ge=0, le=100_000),
 ) -> list[dict]:
-    player = await data.profile(user_id)
-    if player is None:
-        raise NOT_FOUND
-    return await data.recent_activity(
-        user_id, data.ruleset_id(player["playmode"]), limit, offset,
-    )
+    found = await _shown_mode(user_id, mode, variant)
+    return await data.recent_activity(user_id, found, limit, offset) if found is not None else []
 
 
 async def _seen_in_lazer(db: DbSession, user: dict) -> dict:
@@ -131,13 +143,14 @@ async def _seen_in_lazer(db: DbSession, user: dict) -> dict:
 @router.get("/users/{user_id}/{mode}")
 async def get_user(
     db: DbSession, user_id: str, mode: str | None = None, key: str | None = Query(None),
+    variant: Variant | None = Query(None),
 ) -> dict:
     if key == "username" or not user_id.isdigit():
         found = await data.user_id_by_name(user_id.removeprefix("@"))
     else:
         found = int(user_id)
     wanted = data.ruleset_id(mode) if mode else None
-    user = await data.profile(found, wanted, sections=True) if found else None
+    user = await data.profile(found, wanted, sections=True, variant=variant) if found else None
     if user is None:
         raise NOT_FOUND
     return await _seen_in_lazer(db, user)

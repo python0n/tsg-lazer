@@ -41,6 +41,19 @@ def ruleset_id(name: str | None) -> int:
     return RULESETS.index(name) if name in RULESETS else 0
 
 
+def variant_mode(ruleset: int, variant: str | None) -> int | None:
+    """The mode of bancho for relax or autopilot, None where TSG has no such ranking."""
+    if variant == "relax":
+        return ruleset + 4 if ruleset < 3 else None
+    if variant == "autopilot":
+        return 8 if ruleset == 0 else None
+    return ruleset
+
+
+def variant_name(mode: int) -> str:
+    return "normal" if mode < 4 else "autopilot" if mode == 8 else "relax"
+
+
 # --- talking to bancho ----------------------------------------------------
 
 
@@ -145,7 +158,7 @@ def statistics(row: dict, mode: int) -> dict:
             "a": row["a_count"],
         },
         "level": level(row["tscore"]),
-        "rank_history": {"mode": RULESETS[mode], "data": []},
+        "rank_history": {"mode": RULESETS[mode % 4], "data": []},
     }
 
 
@@ -334,7 +347,9 @@ async def _user(player: dict, mode: int) -> dict:
         "is_admin": is_admin(info["priv"]),
         "is_staff": is_staff(info["priv"]),
         "is_restricted": False,
-        "playmode": RULESETS[mode],
+        "playmode": RULESETS[mode % 4],
+        # only the TSG client knows this one
+        "tsg_variant": variant_name(mode),
         "join_date": _date(info["creation_time"]),
         "last_visit": _date(info["latest_activity"]),
         "cover_url": await site.cover_url(
@@ -342,7 +357,9 @@ async def _user(player: dict, mode: int) -> dict:
         ),
         # the client draws only the sections named here
         "profile_order": ["top_ranks", "historical"],
-        "statistics": everything.get(RULESETS[mode]),
+        "statistics": (
+            statistics(player["stats"][str(mode)], mode) if str(mode) in player["stats"] else None
+        ),
         "statistics_rulesets": everything,
     }
 
@@ -352,12 +369,20 @@ async def user_id_by_name(name: str) -> int | None:
     return answer["player"]["info"]["id"] if answer else None
 
 
-async def profile(user_id: int, mode: int | None = None, *, sections: bool = False) -> dict | None:
+async def profile(
+    user_id: int, mode: int | None = None, *,
+    sections: bool = False, variant: str | None = None,
+) -> dict | None:
     player = await _player(user_id)
     if player is None:
         return None
     if mode is None:
         mode = player["info"]["preferred_mode"] % 4
+        # a player of mania in the relax ranking still has a relax profile
+        if variant_mode(mode, variant) is None:
+            mode = 0
+    found = variant_mode(mode, variant)
+    mode = mode if found is None else found
     result = await _user(player, mode)
     if sections:
         extra = await _profile_counts(user_id, mode)
@@ -378,7 +403,7 @@ async def profile(user_id: int, mode: int | None = None, *, sections: bool = Fal
         if ranks and result["statistics"]:
             # the website writes today's rank once a day
             ranks = [*ranks[:-1], ranks[-1] or result["statistics"]["global_rank"] or 0]
-            history = {"mode": RULESETS[mode], "data": ranks}
+            history = {"mode": RULESETS[mode % 4], "data": ranks}
             result["rank_history"] = result["statistics"]["rank_history"] = history
     return result
 
@@ -519,7 +544,7 @@ async def player_scores(user_id: int, mode: int, scope: str, limit: int, offset:
     return [
         {
             **score(row, row["map_id"], user=user),
-            "beatmap": beatmap(row, mode),
+            "beatmap": beatmap(row, mode % 4),
             "beatmapset": beatmapset(row),
         }
         for row in answer.get("scores", [])
@@ -578,7 +603,7 @@ async def most_played(user_id: int, mode: int, limit: int, offset: int) -> list[
                 "version": row["version"],
                 "checksum": row["md5"],
                 "status": MAP_STATUS.get(row["status"], "graveyard"),
-                "mode_int": mode,
+                "mode_int": mode % 4,
             },
             "beatmapset": beatmapset(row),
         }
@@ -633,7 +658,7 @@ async def rankings(mode: int, sort: str, page: int, size: int, country: str | No
         entry = statistics({**row, "rank": position}, mode)
         entry["user"] = user_compact(
             row["player_id"], row["name"], row["country"], team=clan(row),
-        )
+        ) | {"tsg_variant": variant_name(mode)}
         ranking.append(entry)
     more = len(rows) > size
     return {

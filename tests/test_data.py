@@ -132,3 +132,42 @@ async def test_replay_download(client, fake_data, monkeypatch, tmp_path):
     got = [await client.get(f"/api/v2/scores/{i}/download", headers=headers) for i in (4, 5, 6)]
     assert got[0].status_code == 404 and got[1].content == b"stable"
     assert got[2].content == head + (6).to_bytes(8, "little") + b"rest"
+
+
+async def test_relax_and_autopilot_rankings(client, fake_data):
+    async def asked(path: str) -> int | None:
+        fake_data.clear()
+        r = (await client.get(f"/api/v2/rankings/{path}")).json()
+        if not fake_data:
+            assert r["ranking"] == []
+            return None
+        return fake_data[-1][1]["mode"], r["ranking"][0]["user"]["tsg_variant"]
+
+    assert await asked("osu/relax") == (4, "relax")
+    assert await asked("fruits/relax") == (6, "relax")
+    assert await asked("mania/relax") is None
+    assert await asked("taiko/autopilot") == (8, "autopilot")
+    assert await asked("mania/performance") == (3, "normal")
+
+
+async def test_relax_profile(client, fake_data):
+    async def user(path: str) -> dict:
+        return (await client.get(f"/api/v2/users/3{path}")).json()
+
+    rx = await user("/taiko?variant=relax")
+    assert (rx["playmode"], rx["tsg_variant"], rx["statistics"]["pp"]) == ("taiko", "relax", 1005)
+    assert rx["statistics_rulesets"]["taiko"]["pp"] == 5635
+    ap = await user("?variant=autopilot")
+    assert (ap["playmode"], ap["statistics"]["pp"]) == ("osu", 1008)
+    assert ap["rank_history"]["mode"] == "osu" and ap["rank_history"]["data"][-1] == 8
+    mania = await user("/mania?variant=relax")
+    assert (mania["tsg_variant"], mania["statistics"]["pp"]) == ("normal", 5635)
+    assert (await client.get("/api/v2/users/3/osu?variant=x")).status_code == 422
+
+    await client.get("/api/v2/users/3/scores/best?mode=osu&variant=relax")
+    assert fake_data[-1][1]["mode"] == 4
+    (activity,) = (await client.get("/api/v2/users/3/recent_activity?mode=osu&variant=autopilot")).json()
+    assert fake_data[-1][1]["mode"] == 8 and activity["mode"] == "osu"
+    await client.get("/api/v2/users/3/beatmapsets/most_played?mode=fruits&variant=relax")
+    assert fake_data[-1][1]["mode"] == 6
+    assert (await client.get("/api/v2/users/3/scores/best?mode=mania&variant=relax")).json() == []

@@ -144,6 +144,8 @@ def fake_data(monkeypatch: pytest.MonkeyPatch, fake_bancho: FakeBancho) -> list:
                 "creation_time": 1766623489, "latest_activity": 1797887319,
             }
             stats = {str(m): {**_STATS, "rank": 4, "country_rank": 4} for m in range(4)}
+            for m in (4, 5, 6, 8):  # relax and autopilot
+                stats[str(m)] = {**_STATS, "pp": 1000 + m, "rank": m, "country_rank": m}
             return {"player": {"info": info, "stats": stats}}
         if path.endswith("get_leaderboard"):
             row = {**_STATS, "player_id": 3, "name": "Player One", "country": "pl"}
