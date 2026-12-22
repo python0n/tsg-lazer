@@ -45,7 +45,7 @@ async def _convert(payload: dict) -> dict:
 
 
 def cheat_speed(mods: list) -> float | None:
-    """The speed set with Timewarp, None without it."""
+    """The speed set with Timewarp, None without it. Only for how long a play took, pp ignores it."""
     timewarp = next((mod for mod in mods if mod.acronym == "TW"), None)
     if timewarp is None:
         return None
@@ -157,7 +157,6 @@ async def save(user: User, token: PlayToken, sent: ScoreSubmissionRequest) -> di
             "map_md5": token.beatmap_md5,
             "mode": token.ruleset_id,
             "cheat": any(mod.acronym in bancho_data.CHEAT_MODS for mod in sent.mods),
-            "speed": cheat_speed(sent.mods),
             "passed": sent.passed,
             "grade": converted["grade"] if sent.passed else "F",
             "time_elapsed": int(played * 1000),

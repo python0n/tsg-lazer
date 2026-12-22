@@ -239,17 +239,17 @@ async def test_score_is_saved_once(client, server):
 
 
 @pytest.mark.parametrize(
-    ("mods", "cheat", "speed"),
+    ("mods", "cheat"),
     [
-        ([{"acronym": "HD"}], False, None),
-        ([{"acronym": "HD"}, {"acronym": "HDR"}], True, None),
-        ([{"acronym": "NC"}, {"acronym": "TW"}], True, 1.0),
-        ([{"acronym": "TW", "settings": {"speed_change": 0.6}}, {"acronym": "RX"}], True, 0.6),
-        ([{"acronym": "TW", "settings": {"speed_change": 5}}], None, None),
-        ([{"acronym": "TW", "settings": {"speed_change": "x"}}], None, None),
+        ([{"acronym": "HD"}], False),
+        ([{"acronym": "HD"}, {"acronym": "HDR"}], True),
+        ([{"acronym": "NC"}, {"acronym": "TW"}], True),
+        ([{"acronym": "TW", "settings": {"speed_change": 0.6}}, {"acronym": "RX"}], True),
+        ([{"acronym": "TW", "settings": {"speed_change": 5}}], None),
+        ([{"acronym": "TW", "settings": {"speed_change": "x"}}], None),
     ],
 )
-async def test_cheats_are_marked(client, server, mods, cheat, speed):
+async def test_cheats_are_marked(client, server, mods, cheat):
     headers = await _login(client)
     token = (await _token(client, headers)).json()["id"]
     replays.begin(3, token, _state(tuple(mod["acronym"] for mod in mods)))
@@ -262,7 +262,7 @@ async def test_cheats_are_marked(client, server, mods, cheat, speed):
         assert server["submitted"] == []
         return
     (sent,) = server["submitted"]
-    assert (sent["cheat"], sent["speed"]) == (cheat, speed)
+    assert sent["cheat"] is cheat and "speed" not in sent
     assert sent["lazer"]["mods"] == mods  # with the settings, to show on the score
 
 
