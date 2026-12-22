@@ -1,248 +1,80 @@
-# py-lazer-server
+# tsg-lazer
 
-A Python implementation of the osu! lazer server backend.
+Gateway between osu!lazer and [our bancho.py-ex](https://github.com/python0n/bancho.py-ex), the osu! server behind
+[taksiegra](https://osu.taksiegra.ovh). It speaks the lazer API and hubs to the TSG lazer client and takes
+everything from bancho, so players have one account, one profile and one ranking for stable and lazer.
 
-## Features
+It is not a server of its own: without bancho it does nothing, and the official osu! client does not connect to it.
 
-- **REST API** (`/api/v2/`) - Compatible with osu! lazer client
-  - User authentication (OAuth2 with JWT tokens)
-  - User profiles and statistics (all game modes)
-  - Beatmap and beatmapset endpoints
-  - Score submission and retrieval
-  - Multiplayer room management
-  - Friends and blocks (with database persistence)
-  - Chat channels and messaging
-  - Notifications with WebSocket support
-  - Seasonal backgrounds
+## How it works
 
-- **Real-time Hubs** (ASP.NET Core SignalR protocol)
-  - `/spectator` - Live gameplay spectating and frame data
-  - `/multiplayer` - Real-time multiplayer room coordination
-  - `/metadata` - User presence tracking and online status
-  - MessagePack binary serialization support
-  - Variable-length integer (VarInt) message framing
-
-## Requirements
-
-- Python 3.11+
-- SQLite (default) or PostgreSQL
-- uv (recommended) or pip
-
-## Installation
-
-```bash
-# Clone or navigate to the repository
-cd py_lazer_server
-
-# Using uv (recommended)
-uv sync
-
-# Or using pip
-python -m venv .venv
-source .venv/bin/activate  # Linux/macOS
-pip install -e ".[dev]"
+```
+TSG lazer  --->  tsg-lazer (FastAPI)  --->  bancho.py-ex  --->  MySQL, Redis
+                       |
+                       +--->  tsg-lazer-rules (.NET)
 ```
 
-## Configuration
+- **`app/`** (Python, FastAPI): OAuth login, REST API v2 and the SignalR hubs (`/spectator`, `/metadata`).
+  Its own database holds only tokens and settings of the client. Accounts, scores, friends, blocks, clans, comments,
+  favourites, medals and map statuses are read from and written to bancho through `/v1/lazer/*`.
+- **`rules/`** (C#, the osu.Game packages from NuGet): counts a play again from its replay with the score formula of
+  stable, decides which mods count and builds the `.osr` file.
 
-The server uses environment variables or a `.env` file:
+### Scores
+- The replay comes through the spectator hub during the play. Without a complete one the score is refused.
+- Score, accuracy, combo and grade are counted from the judgements like in stable, so both clients share a leaderboard.
+- Every mod that can be played is saved. Ranked are the mods of stable, the ones ranked officially and any speed of
+  DT, NC, HT and DC. The rest is kept without pp.
+- Relax and Autopilot go to their own modes. Plays with the cheat mods of the TSG client go to modes 12 and 16.
+- The play is checked against the real time that passed, the map and the mods of the replay.
 
-```env
-# Server
-DEBUG=true
-HOST=0.0.0.0
-PORT=8000
+### Players
+- One list of online players with stable: every few seconds the gateway tells bancho who is here and gets back who
+  is there.
+- Profiles with rank history, medals, badges, banners and clans, search, friends and blocks, comments, map tags,
+  reports, screenshots and error reports.
 
-# Database
-DATABASE_URL=sqlite+aiosqlite:///./osu.db
-# or for PostgreSQL:
-# DATABASE_URL=postgresql+asyncpg://user:pass@localhost/osu
+### Maps
+- Statuses come from bancho, descriptions from mirrors, including the maps uploaded to our server (BSS).
 
-# Security
-SECRET_KEY=your-secret-key-here
-
-# OAuth2 Client (must match osu! client configuration)
-OAUTH_CLIENT_ID=5
-OAUTH_CLIENT_SECRET=change-me
-```
+Multiplayer and the in-game chat are not there yet.
 
 ## Running
 
+Docker Compose builds and starts both parts and a small MySQL and Redis:
+
 ```bash
-# Using uv
-uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
-
-# Or using python directly
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+cp .env.example .env   # fill it in
+docker compose up -d --build
 ```
 
-The server will be available at:
-- API: `http://localhost:8000/api/v2/`
-- SignalR hubs: `http://localhost:8000/spectator`, `/multiplayer`, `/metadata`
-- API docs: `http://localhost:8000/docs`
+| Setting | What it does |
+| --- | --- |
+| `SECRET_KEY` | signs login tokens, `openssl rand -hex 32` |
+| `OAUTH_CLIENT_ID`, `OAUTH_CLIENT_SECRET` | must match the client |
+| `BANCHO_URL` | address of bancho inside the Docker network |
+| `BANCHO_API_HOST` | host name of its API, e.g. `api.example.com` |
+| `BANCHO_LAZER_KEY` | the same value as `LAZER_API_KEY` in bancho |
+| `SCORES_ENABLED` | saving scores; bancho needs `LAZER_SCORES=True` too |
+| `SCORES_TEST` | count everything but save nothing, the player gets the result as a message |
+| `SITE_URL`, `PUBLIC_URL`, `AVATAR_BASE_URL`, `MAP_DOWNLOAD_URL` | public addresses given to the client |
 
-## Connecting osu! lazer
+Put it behind a reverse proxy with TLS and WebSocket support.
 
-To connect the osu! lazer client to this server:
+## Development
 
-1. Modify `osu.Game/Online/LocalEndpointConfiguration.cs`:
-```csharp
-public class LocalEndpointConfiguration : EndpointConfiguration
-{
-    public LocalEndpointConfiguration()
-    {
-        WebsiteUrl = APIUrl = @"http://localhost:8000";
-        APIClientSecret = @"change-me";
-        APIClientID = "5";
-        SpectatorUrl = "http://localhost:8000/spectator";
-        MultiplayerUrl = "http://localhost:8000/multiplayer";
-        MetadataUrl = "http://localhost:8000/metadata";
-    }
-}
-```
-
-2. Update `OsuGameBase.cs` to use `LocalEndpointConfiguration`:
-```csharp
-public virtual EndpointConfiguration CreateEndpoints() => new LocalEndpointConfiguration();
-```
-
-3. For HTTP (non-HTTPS) connections, bypass SSL in `osu-framework`:
-   - Add SSL bypass to `SocketsHttpHandler` in `WebRequest.cs`
-   - Set environment variable: `OSU_INSECURE_REQUESTS=1`
-
-4. Build and run the client:
 ```bash
-export OSU_INSECURE_REQUESTS=1
-dotnet build osu.Desktop.slnf
-dotnet run --project osu.Desktop
+pip install -e ".[dev]"
+pytest
+ruff check app tests
 ```
 
-## API Endpoints
+`rules/` is built by its own `Dockerfile`; `dotnet run -- check-packets <folder> <maps>` compares the formula with
+scores from stable.
 
-### Authentication
-- `POST /oauth/token` - Get access token (username/password grant)
+## License and credits
 
-### Current User
-- `GET /api/v2/me` - Current user profile
-- `GET /api/v2/me/{mode}` - Current user with mode-specific stats
+MIT, like the original. Started as a fork of akatsuki-lazer (py-lazer-server) by cmyui and the osu!Akatsuki team.
+The rules engine uses [osu!](https://github.com/ppy/osu) by ppy (MIT).
 
-### Users
-- `GET /api/v2/users/{id}` - Get user by ID
-- `GET /api/v2/users/{id}/{mode}` - Get user with mode-specific stats
-- `GET /api/v2/users/lookup` - Lookup user by ID or username
-
-### Friends & Blocks
-- `GET /api/v2/friends` - List friends
-- `POST /api/v2/friends` - Add friend
-- `DELETE /api/v2/friends/{target_id}` - Remove friend
-- `GET /api/v2/blocks` - List blocked users
-- `POST /api/v2/blocks` - Block user
-- `DELETE /api/v2/blocks/{target_id}` - Unblock user
-
-### Chat
-- `GET /api/v2/chat/channels` - List chat channels
-- `GET /api/v2/chat/updates` - Get chat updates (polling)
-- `POST /api/v2/chat/ack` - Acknowledge messages
-
-### Notifications
-- `GET /api/v2/notifications` - Get notifications (includes WebSocket endpoint)
-- `POST /api/v2/notifications/mark-read` - Mark as read
-- WebSocket: `/api/v2/notifications/websocket` - Real-time notifications
-
-### Beatmaps
-- `GET /api/v2/beatmaps/{id}` - Get beatmap
-- `GET /api/v2/beatmaps/lookup` - Lookup by checksum/filename/id
-- `GET /api/v2/beatmapsets/{id}` - Get beatmapset
-- `GET /api/v2/beatmapsets/search` - Search beatmapsets
-
-### Scores
-- `POST /api/v2/beatmaps/{id}/solo/scores` - Request score token
-- `PUT /api/v2/beatmaps/{id}/solo/scores/{token}` - Submit score
-- `GET /api/v2/beatmaps/{id}/scores` - Get beatmap scores
-- `GET /api/v2/users/{id}/scores/{type}` - Get user scores (best/recent/firsts)
-
-### Multiplayer
-- `GET /api/v2/rooms` - List rooms
-- `POST /api/v2/rooms` - Create room
-- `GET /api/v2/rooms/{id}` - Get room details
-- `PUT /api/v2/rooms/{id}/users/{user_id}` - Join room
-- `DELETE /api/v2/rooms/{id}/users/{user_id}` - Leave room
-
-### Misc
-- `GET /api/v2/seasonal-backgrounds` - Seasonal background images
-
-## SignalR Hubs
-
-The server implements ASP.NET Core SignalR protocol for real-time communication:
-
-### Spectator Hub (`/spectator`)
-- `BeginPlaySession` - Start spectating session
-- `EndPlaySession` - End spectating session
-- `SendFrameData` - Send gameplay frame data
-- `StartWatchingUser` / `EndWatchingUser` - Watch/unwatch players
-
-### Multiplayer Hub (`/multiplayer`)
-- Room creation, joining, and state synchronization
-- Playlist management
-- Match start/end coordination
-
-### Metadata Hub (`/metadata`)
-- `BeginWatchingUserPresence` - Subscribe to online users
-- `EndWatchingUserPresence` - Unsubscribe
-- `UpdateActivity` - Update user activity
-- `UpdateStatus` - Update online status
-- `UserPresenceUpdated` - Broadcasts presence changes
-
-## Project Structure
-
-```
-py_lazer_server/
-├── app/
-│   ├── api/
-│   │   ├── v2/           # REST API endpoints
-│   │   │   ├── oauth.py
-│   │   │   ├── me.py
-│   │   │   ├── users.py
-│   │   │   ├── beatmaps.py
-│   │   │   ├── scores.py
-│   │   │   ├── rooms.py
-│   │   │   ├── friends.py
-│   │   │   ├── blocks.py
-│   │   │   ├── chat.py
-│   │   │   └── notifications.py
-│   │   ├── signalr.py    # SignalR hub implementations
-│   │   └── deps.py       # Dependency injection
-│   ├── core/             # Configuration and utilities
-│   │   ├── config.py
-│   │   ├── database.py
-│   │   └── security.py
-│   ├── models/           # SQLAlchemy models
-│   │   ├── user.py       # User, UserStatistics, UserRelation
-│   │   ├── beatmap.py
-│   │   ├── score.py
-│   │   └── multiplayer.py
-│   └── main.py           # Application entry point
-├── tests/
-├── pyproject.toml
-└── README.md
-```
-
-## Database Models
-
-- **User** - User accounts with profile information
-- **UserStatistics** - Per-mode statistics (pp, rank, play count, etc.)
-- **UserRelation** - Friends and blocks relationships
-- **Beatmap** / **BeatmapSet** - Beatmap metadata
-- **Score** / **ScoreToken** - Score submissions
-- **MultiplayerRoom** / **MultiplayerPlaylistItem** - Multiplayer state
-
-## License
-
-MIT License - See LICENSE file for details.
-
-## Acknowledgments
-
-This implementation is based on the official osu! server infrastructure:
-- [osu-web](https://github.com/ppy/osu-web) - REST API reference
-- [osu-server-spectator](https://github.com/ppy/osu-server-spectator) - Real-time hub reference
-- [osu](https://github.com/ppy/osu) - Client implementation reference
+Fork maintained by [python0n](https://github.com/python0n).
