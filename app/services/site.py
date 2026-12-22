@@ -271,7 +271,7 @@ async def changelog(english: bool) -> list[dict]:
 # --- docs of the website as the wiki ---------------------------------------
 
 INDEX = "Main_page"
-_DOCS = ("info", "connect", "rules", "api")
+_DOCS = ("info", "connect", "lazer", "rules", "privacy", "api")
 _INDEX_TEXT = {
     True: ("TSG", "Pages from the website, the same as on {site}.",
            "There is no page like this. Everything is on {site}."),
