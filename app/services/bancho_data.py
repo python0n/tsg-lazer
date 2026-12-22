@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from datetime import UTC
@@ -140,7 +141,10 @@ _MOD_ACRONYMS = (
 )
 
 
-def mods(bits: int) -> list[dict]:
+def mods(bits: int, lazer_mods: str | None = None) -> list[dict]:
+    """The mods of a score; lazer_mods (JSON) only when it was played in lazer."""
+    if lazer_mods is not None:
+        return json.loads(lazer_mods)
     names = [name for bit, name in _MOD_ACRONYMS if bits & bit]
     # stable sets the weaker mod together with the stronger one
     for strong, weak in (("NC", "DT"), ("PF", "SD")):
@@ -240,7 +244,7 @@ def score(row: dict, beatmap_id: int, *, user: dict | None = None) -> dict:
         "preserve": True,
         "processed": True,
         "has_replay": False,
-        "mods": mods(row["mods"]),
+        "mods": mods(row["mods"], row.get("lazer_mods")),
         "statistics": stats,
         "maximum_statistics": maximum,
         "ended_at": _date(row["play_time"]),

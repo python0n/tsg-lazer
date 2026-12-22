@@ -25,6 +25,13 @@ async def test_profile_scores(client, fake_data):
     assert s["beatmap"]["version"] == "Expert" and s["beatmapset"]["title"] == "T"
 
 
+def test_classic_only_for_stable():
+    assert bancho_data.mods(0) == [{"acronym": "CL"}]
+    assert bancho_data.mods(0, "[]") == []
+    assert bancho_data.mods(8, '[{"acronym": "HD"}]') == [{"acronym": "HD"}]
+    assert bancho_data.mods(0, '[{"acronym": "CL"}]') == [{"acronym": "CL"}]
+
+
 async def test_map_leaderboard(client, fake_data):
     r = (await client.get("/api/v2/beatmaps/5286388/scores?mode=osu&type=global")).json()
     assert r["score_count"] == 1 and r["user_score"]["position"] == 1
