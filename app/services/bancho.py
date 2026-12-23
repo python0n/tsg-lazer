@@ -7,6 +7,7 @@ joins against until scores and profiles are read from bancho as well.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import time
@@ -36,6 +37,37 @@ VISIT_EVERY = timedelta(minutes=1)
 
 _client: httpx.AsyncClient | None = None
 _cache: dict[int, tuple[float, BanchoAccount | None]] = {}
+
+
+# without these a finished play is lost, so they wait until bancho is back from a restart
+PATIENT_PATHS = {"/v1/lazer/submit", "/v1/lazer/map_file", "/v1/lazer/account"}
+PATIENCE = 60.0
+
+
+class PatientTransport(httpx.AsyncHTTPTransport):
+    """Asks again when bancho is not there or went away in the middle.
+
+    Safe also for scores: bancho knows a replay by its checksum and never saves it twice.
+    """
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        deadline = time.monotonic() + PATIENCE
+        while True:
+            try:
+                response = await super().handle_async_request(request)
+            except (httpx.NetworkError, httpx.RemoteProtocolError, httpx.ConnectTimeout) as e:
+                if request.url.path not in PATIENT_PATHS or time.monotonic() > deadline:
+                    raise
+                logger.warning("bancho is away (%r), asking again: %s", e, request.url.path)
+            else:
+                if (
+                    response.status_code != 429
+                    or request.url.path not in PATIENT_PATHS
+                    or time.monotonic() > deadline
+                ):
+                    return response
+                await response.aclose()
+            await asyncio.sleep(1)
 
 
 class BanchoUnavailable(Exception):
@@ -71,6 +103,7 @@ def _get_client() -> httpx.AsyncClient:
                 "X-Lazer-Key": settings.bancho_lazer_key,
             },
             timeout=10.0,
+            transport=PatientTransport(),
         )
     return _client
 
