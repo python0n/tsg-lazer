@@ -1,7 +1,7 @@
 # tsg-lazer
 
 Gateway between osu!lazer and [our bancho.py-ex](https://github.com/python0n/bancho.py-ex), the osu! server behind
-[taksiegra](https://osu.taksiegra.ovh). It speaks the lazer API and hubs to the TSG lazer client and takes
+[taksiegra](https://osu.taksiegra.ovh). It speaks the lazer API and hubs to the [TSG Lazer client](https://github.com/python0n/osu/tree/tsg) and takes
 everything from bancho, so players have one account, one profile and one ranking for stable and lazer.
 
 It is not a server of its own: without bancho it does nothing, and the official osu! client does not connect to it.
@@ -9,7 +9,7 @@ It is not a server of its own: without bancho it does nothing, and the official 
 ## How it works
 
 ```
-TSG lazer  --->  tsg-lazer (FastAPI)  --->  bancho.py-ex  --->  MySQL, Redis
+TSG Lazer  --->  tsg-lazer (FastAPI)  --->  bancho.py-ex  --->  MySQL, Redis
                        |
                        +--->  tsg-lazer-rules (.NET)
 ```
@@ -26,6 +26,8 @@ TSG lazer  --->  tsg-lazer (FastAPI)  --->  bancho.py-ex  --->  MySQL, Redis
 - Every mod that can be played is saved. Ranked are the mods of stable, the ones ranked officially and any speed of
   DT, NC, HT and DC. The rest is kept without pp.
 - Relax and Autopilot go to their own modes. Plays with the cheat mods of the TSG client go to modes 12 and 16.
+- When bancho restarts, a finished play waits for it (up to a minute) and is sent again. The same replay is never saved
+  twice.
 - The play is checked against the real time that passed, the map and the mods of the replay.
 
 ### Players
