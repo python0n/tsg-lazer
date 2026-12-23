@@ -9,7 +9,7 @@ dependencies = [
     "akatsuki-pp-py==1.0.5",
     "uvicorn[standard]>=0.32.0",
     "sqlalchemy[asyncio]>=2.0.0",
-    "asyncmy>=0.2.9",
+    "asyncmy>=0.3.0",
     "cryptography>=42.0.0",
     "alembic>=1.14.0",
     "pydantic>=2.10.0",

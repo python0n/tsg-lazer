@@ -24,6 +24,7 @@ from app.api.hubs.base import negotiate
 from app.api.hubs.base import run_message_loop
 from app.api.hubs.base import send_completion
 from app.api.hubs.base import send_invocation
+from app.core.ratelimit import client_ip
 from app.protocol.enums import UserActivityType
 from app.protocol.enums import UserStatus
 from app.protocol.models import BeatmapUpdates
@@ -45,6 +46,7 @@ class MetadataConnection(SignalRConnection):
     activity: UserActivity | None = None
     status: UserStatus = UserStatus.ONLINE
     friends: frozenset[int] = frozenset()
+    ip: str = ""
     friends_missing: bool = False  # bancho did not answer, keep_in_sync() asks again
 
 
@@ -173,12 +175,12 @@ def from_stable(entry: dict) -> UserPresence:
 
 
 async def sync_with_stable() -> None:
-    here = {
-        conn.user_id: conn.activity
+    here = [
+        to_stable(conn.user_id, conn.activity) | {"ip": conn.ip[:45]}
         for conn in (connections.get(conn_id) for conn_id in list(user_connections.values()))
         if conn is not None and conn.status != UserStatus.OFFLINE
-    }
-    answer = await bancho_data.online([to_stable(i, activity) for i, activity in here.items()])
+    ]
+    answer = await bancho_data.online(here)
     # somebody with both open is shown with what they do here
     now = {row["id"]: from_stable(row) for row in answer if row["id"] not in user_connections}
     before = dict(elsewhere)
@@ -275,6 +277,7 @@ async def metadata_websocket(websocket: WebSocket) -> None:
         websocket=websocket,
         user_id=account.id,
         status=UserStatus.ONLINE,
+        ip=client_ip(websocket),
     )
     connections[connection_id] = conn
     user_connections[conn.user_id] = connection_id
