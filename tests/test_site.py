@@ -1,5 +1,6 @@
 """What the game shows from the website: profile extras, changelog, wiki, favourites, comments."""
 
+import asyncio
 import io
 
 import pytest
@@ -345,3 +346,39 @@ async def test_beatmaps_by_ids(client, monkeypatch):
     monkeypatch.setattr(maps, "lookup", lookup)
     r = await client.get("/api/v2/beatmaps/?ids[]=3&ids[]=4&ids[]=5&ids[]=x")
     assert r.json() == {"beatmaps": [{"id": 4}]}
+
+
+async def test_friends_after_a_restart_of_bancho(monkeypatch):
+    """Somebody who connects while bancho starts gets the friends a moment later."""
+    from app.api.hubs import metadata
+    from app.services.bancho import BanchoUnavailable
+
+    sent, answers = [], [BanchoUnavailable(), {5}]
+
+    async def friend_ids(user_id):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def send(conn, target, user_id, data):
+        sent.append((target, user_id, data is not None))
+
+    async def nothing():
+        if not answers:
+            raise asyncio.CancelledError
+
+    me = metadata.MetadataConnection(connection_id="me", websocket=None, user_id=3)
+    friend = metadata.MetadataConnection(connection_id="friend", websocket=None, user_id=5)
+    monkeypatch.setattr(metadata, "connections", {"me": me, "friend": friend})
+    monkeypatch.setattr(metadata, "user_connections", {3: "me", 5: "friend"})
+    monkeypatch.setattr(metadata.bancho_data, "friend_ids", friend_ids)
+    monkeypatch.setattr(metadata, "_send_presence", send)
+    monkeypatch.setattr(metadata, "sync_with_stable", nothing)
+    monkeypatch.setattr(metadata, "SYNC_SECONDS", 0)
+
+    await metadata.refresh_friends(3)
+    assert me.friends_missing and not sent
+    with pytest.raises(asyncio.CancelledError):
+        await metadata.keep_in_sync()
+    assert not me.friends_missing and sent == [("FriendPresenceUpdated", 5, True)]

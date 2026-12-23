@@ -45,6 +45,7 @@ class MetadataConnection(SignalRConnection):
     activity: UserActivity | None = None
     status: UserStatus = UserStatus.ONLINE
     friends: frozenset[int] = frozenset()
+    friends_missing: bool = False  # bancho did not answer, keep_in_sync() asks again
 
 
 # In-memory connection tracking (WebSocket objects can't be serialized to Redis)
@@ -113,7 +114,9 @@ async def refresh_friends(user_id: int) -> None:
     try:
         friends = frozenset(await bancho_data.friend_ids(user_id))
     except BanchoUnavailable:
+        conn.friends_missing = True
         return
+    conn.friends_missing = False
     present = _present()
     for friend in friends - conn.friends:
         if friend in present:
@@ -200,6 +203,10 @@ async def keep_in_sync() -> None:
         try:
             await sync_with_stable()
             quiet = not user_connections
+            for user_id, conn_id in list(user_connections.items()):
+                conn = connections.get(conn_id)
+                if conn is not None and conn.friends_missing:
+                    await refresh_friends(user_id)
         except BanchoUnavailable:
             pass  # restarting, the next one will do
         except Exception as e:  # noqa: BLE001
