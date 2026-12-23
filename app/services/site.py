@@ -229,7 +229,7 @@ class _ChangelogPage(HTMLParser):
                 "id": None,
                 "type": _ENTRY_TYPES[self._item_type],
                 "category": f"{category}: {topic}" if topic else category,
-                "title": re.sub(r"^[+~✓!-]\s+", "", text),
+                "title": _in_font(re.sub(r"^[+~✓!-]\s+", "", text)),
                 "message": None,
                 "major": self._item_type == "important",
                 "created_at": f"{self.days[-1]['date']}T12:00:00+00:00",
@@ -273,11 +273,70 @@ async def changelog(english: bool) -> list[dict]:
 INDEX = "Main_page"
 _DOCS = ("info", "connect", "lazer", "rules", "privacy", "api")
 _INDEX_TEXT = {
-    True: ("TSG", "Pages from the website, the same as on {site}.",
+    True: ("TSG", "Documents of the server, the same as on {site}.",
            "There is no page like this. Everything is on {site}."),
-    False: ("TSG", "Strony z serwisu, takie same jak na {site}.",
+    False: ("TSG", "Dokumenty serwera, takie same jak na {site}.",
             "Nie ma tu takich stron. Wszystko jest na {site}."),
 }
+_INDEX_GROUPS = (
+    ("Start here", "Na początek", ("info", "connect", "lazer")),
+    ("Rules and data", "Zasady i dane", ("rules", "privacy")),
+    ("For developers", "Dla programistów", ("api",)),
+)
+_ALERTS = {
+    "NOTE": ("Note", "Informacja"), "TIP": ("Tip", "Wskazówka"), "IMPORTANT": ("Important", "Ważne"),
+    "WARNING": ("Warning", "Uwaga"), "CAUTION": ("Caution", "Ostrożnie"),
+}
+_HEADING = re.compile(r"(#{1,6})\s+(.*)")
+# code and links as they are, then an address written as plain text
+_PLAIN_URL = re.compile(
+    r"(`[^`]*`|\[[^\]]*\]\([^)]*\)|<[^>]*>)|(https?://[^\s<>()*`]*[^\s<>()*`.,;:!?])",
+)
+
+
+def _in_font(text: str) -> str:
+    """Characters the fonts of the game do not have."""
+    return text.replace("\u1d38", "L")
+
+
+def _for_game(title: str, body: str, english: bool) -> str:
+    """Markdown the way the game shows it best.
+
+    The list of contents in the game has headings of level 2, and of level 3 below them. A level 3
+    before the first level 2 crashes it, and level 1 is not on the list at all.
+    """
+    lines = body.split("\n")
+    headings: dict[int, tuple[int, str]] = {}
+    code = False
+    label = ""
+    for number, line in enumerate(lines):
+        if line.lstrip().startswith("```"):
+            code = not code
+        elif code:
+            continue
+        elif found := _HEADING.fullmatch(line.rstrip()):
+            headings[number] = (len(found[1]), found[2])
+        else:
+            if alert := re.fullmatch(r">\s*\[!(\w+)\]\s*", line):
+                # the game shows one paragraph of a quote, so the label goes into its text
+                label = _ALERTS.get(alert[1].upper(), _ALERTS["NOTE"])[0 if english else 1]
+                lines[number] = ""
+                continue
+            if label and line.startswith(">"):
+                line = f"> **{label}:** {line[1:].strip()}"
+            label = ""
+            lines[number] = _PLAIN_URL.sub(lambda m: m[1] or f"[{m[2]}]({m[2]})", line)
+
+    first = next((number for number, line in enumerate(lines) if line.strip()), None)
+    if first in headings and headings[first][0] == 1:
+        title = headings.pop(first)[1]
+        lines[first] = ""
+    levels = sorted({level for level, _ in headings.values()})
+    top = next((number for number, (level, _) in headings.items() if level == levels[0]), 0)
+    for number, (level, text) in headings.items():
+        shown = 2 if number < top else min(levels.index(level) + 2, 6)
+        lines[number] = f"{'#' * shown} {text}"
+    return f"# {title}\n\n" + "\n".join(lines).strip()
 
 
 def _doc(name: str, english: bool) -> tuple[str, str] | None:
@@ -296,7 +355,11 @@ def _doc(name: str, english: bool) -> tuple[str, str] | None:
     # the game cannot jump inside of a page
     body = re.sub(r"\[([^]]+)\]\(#[^)]*\)", r"\1", body)
     body = re.sub(r"\]\(/(?!/)", f"]({_site('')}", body)
-    return (title.group(1).strip() if title else name), body.strip()
+    # other documents open in the game too
+    known = "|".join(_DOCS)
+    body = re.sub(rf"\]\({re.escape(_site('docs/'))}({known})(?:#[^)]*)?\)", rf"]({_site('wiki/')}\1)", body)
+    name = title.group(1).strip() if title else name
+    return name, _for_game(name, _in_font(body), english)
 
 
 def wiki_page(path: str, english: bool) -> dict | None:
@@ -306,8 +369,11 @@ def wiki_page(path: str, english: bool) -> dict | None:
         path = INDEX
         title, some, none = _INDEX_TEXT[english]
         site = f"[{_site('').removeprefix('https://').rstrip('/')}]({_site('')})"
-        links = "\n".join(f"- [{t}]({_site(f'wiki/{name}')})" for name, (t, _) in pages.items())
-        body = f"# {title}\n\n{(some if pages else none).format(site=site)}\n\n{links}"
+        body = f"# {title}\n\n{(some if pages else none).format(site=site)}"
+        for in_english, in_polish, names in _INDEX_GROUPS:
+            links = [f"- [{pages[n][0]}]({_site(f'wiki/{n}')})" for n in names if n in pages]
+            if links:
+                body += f"\n\n## {in_english if english else in_polish}\n\n" + "\n".join(links)
     elif path.lower() in pages:
         path = path.lower()
         title, body = pages[path]

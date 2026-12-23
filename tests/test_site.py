@@ -85,7 +85,7 @@ async def test_wiki(client, website, tmp_path):
     )
     page = (await client.get("/api/v2/wiki/pl/rules")).json()
     assert page["title"] == "Regulamin" and page["locale"] == "pl"
-    assert page["markdown"] == "Pisz na [czacie](https://osu.test/chat) albo w Kontakt."
+    assert page["markdown"] == "# Regulamin\n\nPisz na [czacie](https://osu.test/chat) albo w Kontakt."
     index = (await client.get("/api/v2/wiki/pl/Main_page")).json()
     assert index["path"] == "Main_page"
     assert "- [Regulamin](https://osu.test/wiki/rules)" in index["markdown"]
@@ -382,3 +382,31 @@ async def test_friends_after_a_restart_of_bancho(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await metadata.keep_in_sync()
     assert not me.friends_missing and sent == [("FriendPresenceUpdated", 5, True)]
+
+
+def _wiki(tmp_path, monkeypatch, text: str, english: bool = False) -> str:
+    monkeypatch.setattr(get_settings(), "docs_path", str(tmp_path))
+    monkeypatch.setattr(get_settings(), "site_url", "https://osu.test")
+    (tmp_path / f"connect{'' if english else '-pl'}.md").write_text(text, encoding="utf-8")
+    return site.wiki_page("connect", english)["markdown"]
+
+
+def test_wiki_headings_do_not_crash_the_game(tmp_path, monkeypatch):
+    """The game crashes on a heading of level 3 before the first one of level 2."""
+    page = _wiki(tmp_path, monkeypatch, (
+        "# Tytuł\n\n### 1. Konto\n\n```\n# komentarz\n```\n\n### 2. Gra\n\n# Dalej\n\n### Pod"))
+    assert page.startswith("# Tytuł\n\n## 1. Konto")
+    assert "\n# komentarz\n" in page and "\n## 2. Gra" in page and "\n## Dalej" in page
+    assert "\n### Pod" in page
+    page = _wiki(tmp_path, monkeypatch, "Wstęp\n\n## Raz\n\n### Dwa")
+    assert page.startswith("# connect\n\nWstęp") and "\n## Raz" in page and "\n### Dwa" in page
+
+
+def test_wiki_text_for_the_game(tmp_path, monkeypatch):
+    page = _wiki(tmp_path, monkeypatch, (
+        "> [!TIP]\n> Rada\n\n[Zasady](/docs/rules#a) i https://a.test/b, `https://c.test` oraz "
+        "[link](https://d.test). Literka ᴸ."))
+    assert "> **Wskazówka:** Rada" in page and "[!TIP]" not in page
+    assert "[Zasady](https://osu.test/wiki/rules)" in page
+    assert "[https://a.test/b](https://a.test/b)," in page
+    assert "`https://c.test`" in page and "[link](https://d.test). Literka L." in page
