@@ -7,7 +7,9 @@ hub during the play. They are kept in memory until the score arrives.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
 import struct
 import time
 from dataclasses import dataclass
@@ -121,6 +123,67 @@ def finish(user_id: int, token: int | None) -> None:
 
 def discard(user_id: int, token: int) -> None:
     _recordings.pop((user_id, token), None)
+
+
+# --- a restart during a play ----------------------------------------------
+# The client connects again and sends the rest of its frames, so what was already recorded
+# has to outlive the process. Without it the score is refused: a part of the replay is missing.
+
+_KEPT = ("user_id", "token", "beatmap_id", "ruleset_id", "mods", "frames", "packets", "finished", "too_long")
+
+
+def _kept_file() -> Path:
+    return Path(get_settings().replays_path) / "in-progress.json"
+
+
+def save_for_restart() -> int:
+    """Writes the plays in progress to disk; called when the server stops."""
+    _drop_old()
+    now = time.monotonic()
+    path = _kept_file()
+    path.unlink(missing_ok=True)
+    if not _recordings:
+        return 0
+    path.parent.mkdir(parents=True, exist_ok=True)
+    unfinished = path.with_suffix(".tmp")
+    unfinished.write_text(json.dumps({
+        "saved": time.time(),
+        "plays": [
+            {name: getattr(recording, name) for name in _KEPT}
+            | {"started": now - recording.started, "updated": now - recording.updated}
+            for recording in _recordings.values()
+        ],
+    }))
+    os.replace(unfinished, path)
+    return len(_recordings)
+
+
+def load_after_restart() -> int:
+    """Takes the plays back; the file is used once."""
+    path = _kept_file()
+    try:
+        content = json.loads(path.read_text())
+        # how long ago, for the clock of the new process
+        away = max(time.time() - content["saved"], 0.0)
+        now = time.monotonic()
+        plays = [
+            Recording(
+                **{name: play[name] for name in _KEPT},
+                started=now - away - play["started"], updated=now - away - play["updated"],
+            )
+            for play in content["plays"]
+        ]
+    except FileNotFoundError:
+        return 0
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        logger.error("plays from before the restart not readable: %r", e)
+        return 0
+    finally:
+        path.unlink(missing_ok=True)
+    for recording in plays:
+        _recordings.setdefault((recording.user_id, recording.token), recording)
+    _drop_old()
+    return len(plays)
 
 
 async def wait_for(

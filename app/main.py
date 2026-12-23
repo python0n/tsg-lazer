@@ -26,6 +26,7 @@ from app.core.database import close_db
 from app.core.database import init_db
 from app.services import bancho
 from app.services import maps
+from app.services import replays
 from app.services import site
 from app.services.hub_state import close_hub_state_service
 from app.services.hub_state import get_hub_state_service
@@ -52,11 +53,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     hub_state = await get_hub_state_service()
     app.state.hub_state = hub_state
     logger.info("Redis hub state service initialized")
+    if kept := replays.load_after_restart():
+        logger.info("Plays in progress from before the restart: %s", kept)
     online = asyncio.create_task(keep_in_sync())
 
     yield
 
-    # Shutdown
+    # Shutdown; the plays first, there may be little time
+    if kept := replays.save_for_restart():
+        logger.info("Plays in progress kept for after the restart: %s", kept)
     online.cancel()
     logger.info("Shutting down py-lazer-server...")
     await close_hub_state_service()

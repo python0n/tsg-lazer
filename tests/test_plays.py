@@ -5,6 +5,7 @@ import base64
 import msgpack
 import pytest
 
+from app.core.config import get_settings
 from app.protocol.enums import HIT_RESULT_FROM_NAME
 from app.protocol.models import FrameDataBundle
 from app.protocol.models import SpectatorState
@@ -399,3 +400,29 @@ async def test_own_sets_are_in_the_browser_and_have_a_page(client, monkeypatch):
     assert await ids() == [1073741824, 1]
     assert await ids(category="loved") == [1]
     assert await ids(page=2) == [1]
+
+
+async def test_play_goes_on_after_a_restart(tmp_path, monkeypatch):
+    monkeypatch.setattr(get_settings(), "replays_path", str(tmp_path))
+    assert replays.save_for_restart() == 0 and replays.load_after_restart() == 0
+    replays.begin(3, 7, _state())
+    replays.add(3, 7, _bundle(100, 1))
+    before = replays._recordings[3, 7]
+    assert replays.save_for_restart() == 1
+    replays._recordings.clear()
+    assert replays.load_after_restart() == 1
+    assert not list(tmp_path.iterdir())  # used once
+    after = replays._recordings[3, 7]
+    assert (after.frames, after.packets, after.mods) == (before.frames, before.packets, before.mods)
+    assert abs(after.started - before.started) < 5
+    # the client says "begin" again and sends the rest
+    replays.begin(3, 7, _state())
+    replays.add(3, 7, _bundle(300, 5))
+    recording = await replays.wait_for(3, 7, {"great": 5, "miss": 0}, timeout=1)
+    assert len(recording.packets) == 2 and submission.lost_parts(recording) == 0
+
+
+def test_damaged_file_from_before_a_restart(tmp_path, monkeypatch):
+    monkeypatch.setattr(get_settings(), "replays_path", str(tmp_path))
+    (tmp_path / "in-progress.json").write_text('{"saved": 1, "plays": [{}]}')
+    assert replays.load_after_restart() == 0 and not list(tmp_path.iterdir())
