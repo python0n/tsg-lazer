@@ -39,6 +39,11 @@ public class ConversionRequest
     /// <summary>Running totals of the client, in the order they came.</summary>
     [JsonProperty("packets")] public Packet[] Packets = Array.Empty<Packet>();
 
+    /// <summary>Read from a file, so there are no packets.</summary>
+    [JsonIgnore] public bool FromFile;
+
+    [JsonIgnore] public string Client = "tsg";
+
     public class Packet
     {
         [JsonProperty("time")] public double Time;
@@ -73,6 +78,9 @@ public class ConversionResult
 
     /// <summary>Packets in which the order of hits was a guess.</summary>
     [JsonProperty("guessed")] public int Guessed;
+
+    /// <summary>Only for a file: what the play looks like, since nobody sent it next to the replay.</summary>
+    [JsonProperty("play")] public object? Play;
 
     /// <summary>A whole .osr file as the lazer client writes it.</summary>
     [JsonProperty("osr")] public byte[] Osr = Array.Empty<byte>();
@@ -130,13 +138,31 @@ public static class Conversion
 
         var final = request.Statistics;
         var reconstruction = new Reconstruction(map);
-        reconstruction.Apply(request.Packets.Select(p => new Snapshot(p.Time, p.Statistics, p.Combo)));
+        int guessed;
 
-        var last = request.Packets.LastOrDefault();
-        if (last == null || request.Frames.Length < 2)
+        if (request.Frames.Length < 2)
             return refuse("no replay");
-        if (!sameHits(last.Statistics, final))
-            return refuse("the replay is not complete");
+
+        if (request.FromFile)
+        {
+            int judged = final.Where(s => s.Key is >= HitResult.Miss and <= HitResult.Perfect).Sum(s => s.Value);
+            int elements = map.Steps.Count(s => s.Counter == Counter.Main);
+            // mods like Random change the map in ways that cannot be repeated here
+            if (judged != elements && (request.Passed ? mods.All(m => isRanked(m, request.RulesetId)) : judged > elements))
+                return refuse("the replay does not match the map");
+            guessed = FileJudge.Apply(map, request);
+        }
+        else
+        {
+            reconstruction.Apply(request.Packets.Select(p => new Snapshot(p.Time, p.Statistics, p.Combo)));
+
+            var last = request.Packets.LastOrDefault();
+            if (last == null)
+                return refuse("no replay");
+            if (!sameHits(last.Statistics, final))
+                return refuse("the replay is not complete");
+            guessed = reconstruction.Guessed;
+        }
 
         // mods like Random or Target Practice change the map itself, and nothing here goes to a leaderboard
         bool ranked = mods.All(m => isRanked(m, request.RulesetId));
@@ -145,7 +171,7 @@ public static class Conversion
             return refuse("a part of the replay is missing");
         if (ranked && (reconstruction.Reversed > 0 || reconstruction.Surplus > 0))
             return refuse("the replay does not match the map");
-        if (ranked && request.Passed && reconstruction.Missing > 0)
+        if (ranked && request.Passed && !request.FromFile && reconstruction.Missing > 0)
             return refuse("the replay does not cover the whole map");
         if (ranked && request.MaxCombo > map.MaxCombo)
             return refuse("the combo is higher than the map allows");
@@ -162,7 +188,7 @@ public static class Conversion
             Accuracy = request.Accuracy,
             Date = request.EndedAt,
             Passed = request.Passed,
-            ClientVersion = "tsg",
+            ClientVersion = request.Client,
         };
         foreach (int pause in request.Pauses)
             info.Pauses.Add(pause);
@@ -183,7 +209,7 @@ public static class Conversion
             Katu = info.GetCountKatu() ?? 0,
             MaxCombo = request.MaxCombo,
             Perfect = request.MaxCombo == map.MaxCombo,
-            Guessed = reconstruction.Guessed,
+            Guessed = guessed,
         };
 
         // lazer has no such thing in osu!
@@ -210,7 +236,31 @@ public static class Conversion
         new LegacyScoreEncoder(score, beatmap).Encode(stream, true);
         result.Osr = stream.ToArray();
         result.Frames = ReadFrames(result.Osr);
+
+        if (request.FromFile)
+        {
+            result.Play = new
+            {
+                mode = request.RulesetId,
+                md5 = request.Md5,
+                cheat = cheating,
+                passed = request.Passed,
+                ended_at = request.EndedAt,
+                total_score = request.TotalScore,
+                accuracy = request.Accuracy,
+                rank = info.Rank.ToString(),
+                mods = request.Mods,
+                statistics = stringKeys(final),
+                maximum_statistics = stringKeys(request.MaximumStatistics),
+                client_version = request.Client,
+                combo_of_replay = map.HighestCombo(),
+            };
+        }
+
         return result;
+
+        static Dictionary<string, int> stringKeys(Dictionary<HitResult, int> of)
+            => JsonConvert.DeserializeObject<Dictionary<string, int>>(JsonConvert.SerializeObject(of))!;
 
         static ConversionResult refuse(string reason) => new ConversionResult { Refused = reason };
     }

@@ -515,3 +515,38 @@ async def test_statuses_of_a_big_set(monkeypatch):
     assert found["status"] == "loved"
     known = None
     assert (await maps.get_set(7))["status"] == "graveyard"
+
+
+def test_announcement_of_the_admin():
+    from app.services import notices
+
+    # shown as written, also with brackets in it
+    assert notices.text("announcement", {"text": "Restart {now} at 20:00"}, english=False) == "Restart {now} at 20:00"
+
+
+async def test_replay_file_only_for_bancho(client, monkeypatch):
+    import httpx
+
+    from app.api import internal
+    from app.core.config import get_settings
+
+    asked = []
+
+    class Rules:
+        def __init__(self, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+
+        async def post(self, path, json):
+            asked.append((path, json["beatmap_id"]))
+            return httpx.Response(200, json={"refused": None, "score": 5, "osr": "x"})
+
+    monkeypatch.setattr(get_settings(), "bancho_lazer_key", "secret")
+    file = {"osr": "AA==", "osu": "AA==", "beatmap_id": 7, "user_id": 3, "username": "a"}
+    url = "/internal/replay_file"
+    assert (await client.post(url, json=file)).status_code == 404
+    assert (await client.post(url, json=file, headers={"X-Lazer-Key": "other"})).status_code == 404
+    monkeypatch.setattr(internal.httpx, "AsyncClient", Rules)
+    r = await client.post(url, json=file, headers={"X-Lazer-Key": "secret"})
+    assert r.status_code == 200 and r.json() == {"refused": None, "score": 5}
+    assert asked == [("/file", 7)]

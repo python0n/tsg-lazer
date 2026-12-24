@@ -24,6 +24,7 @@ _TEXTS = {
     "first_place_lost": ("{user} took your #1 on {map}.", "{user} zabrał ci #1 na {map}."),
     "map_status": ("Your map {map} is now {status}.", "Twoja mapa {map} ma teraz status: {status}."),
     "map_comment": ("{user} commented on your map {map}.", "{user} skomentował twoją mapę {map}."),
+    "announcement": ("{text}", "{text}"),
     "deletion_rejected": (
         "Your account deletion request was rejected.", "Twoja prośba o usunięcie konta została odrzucona.",
     ),

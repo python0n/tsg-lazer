@@ -18,6 +18,7 @@ from app.api.hubs.metadata import keep_in_sync
 from app.api.hubs.metadata import router as metadata_router
 from app.api.hubs.multiplayer import router as multiplayer_router
 from app.api.hubs.spectator import router as spectator_router
+from app.api.internal import router as internal_router
 from app.api.v2 import router as api_v2_router
 from app.api.v2.oauth import router as oauth_router
 from app.api.v2.notifications import notifications_websocket
@@ -98,6 +99,7 @@ app.add_middleware(
 
 # Include API routes
 app.include_router(api_v2_router)
+app.include_router(internal_router)
 
 # Serve uploaded avatars/covers (operator may instead point an asset host /
 # reverse proxy at these folders and set ASSETS_BASE_URL accordingly).

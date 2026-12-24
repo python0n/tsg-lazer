@@ -362,6 +362,22 @@ public class LegacyMap
         return score;
     }
 
+    /// <summary>The highest combo of the results written into <see cref="Steps"/>, to compare with the one the client reported.</summary>
+    public int HighestCombo()
+    {
+        int combo = 0, highest = 0;
+
+        foreach (var step in Steps.Where(s => s.Combo && s.Result != null))
+        {
+            if (step.Hit)
+                highest = Math.Max(highest, ++combo);
+            else if (step.Kind != Kind.Tail)
+                combo = 0;
+        }
+
+        return highest;
+    }
+
     private static int valueOf(HitResult result) => result switch
     {
         HitResult.Great or HitResult.Perfect => 300,

@@ -53,6 +53,23 @@ public class Program
             }
         });
 
+        app.MapPost("/file", async (HttpRequest http) =>
+        {
+            using var reader = new StreamReader(http.Body);
+            string body = await reader.ReadToEndAsync();
+
+            try
+            {
+                var file = JsonConvert.DeserializeObject<FileRequest>(body)!;
+                return Results.Content(JsonConvert.SerializeObject(Conversion.Convert(ReplayFile.Read(file))), "application/json");
+            }
+            catch (Exception e)
+            {
+                app.Logger.LogError(e, "replay file not read");
+                return Results.StatusCode(StatusCodes.Status422UnprocessableEntity);
+            }
+        });
+
         app.Run();
     }
 }
