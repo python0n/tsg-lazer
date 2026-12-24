@@ -160,9 +160,13 @@ async def get_set(set_id: int) -> dict | None:
     if described is None or set_id >= BSS_SET_ID_MIN:
         return described
 
+    # a set can have over a hundred difficulties, all at once they would hit the limit of bancho
+    busy = asyncio.Semaphore(8)
+
     async def status_of(entry: dict) -> str | None:
         try:
-            row = await _map_info(id=entry["id"])
+            async with busy:
+                row = await _map_info(id=entry["id"])
         except BanchoUnavailable:
             return None
         return bancho_data.MAP_STATUS.get(row["map_status"], "graveyard") if row else None
