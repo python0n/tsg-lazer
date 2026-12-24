@@ -448,6 +448,8 @@ async def profile(
             ranks = [*ranks[:-1], ranks[-1] or result["statistics"]["global_rank"] or 0]
             history = {"mode": RULESETS[mode % 4], "data": ranks}
             result["rank_history"] = result["statistics"]["rank_history"] = history
+        # not in the api of lazer, only the client of TSG reads it
+        result["tsg_pp_history"] = extra.get("pp")
     return result
 
 
