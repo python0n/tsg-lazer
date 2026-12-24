@@ -410,3 +410,37 @@ def test_wiki_text_for_the_game(tmp_path, monkeypatch):
     assert "[Zasady](https://osu.test/wiki/rules)" in page
     assert "[https://a.test/b](https://a.test/b)," in page
     assert "`https://c.test`" in page and "[link](https://d.test). Literka L." in page
+
+
+async def test_notifications_of_the_website(client, fake_data, website):
+    assert (await client.get("/api/v2/tsg/notifications")).status_code == 401
+    headers = await _login(client)
+    found = (await client.get("/api/v2/tsg/notifications", headers=headers)).json()
+    # oldest first, without the type this server does not know
+    assert [n["id"] for n in found] == [5, 6, 8]
+    assert found[2]["text"] == "B took your #1 on A - T {x}." and found[2]["url"] == "https://osu.test/b/1"
+    assert found[1]["text"] == "Your replay on M was rejected." and found[1]["url"] is None
+    polish = (await client.get(
+        "/api/v2/tsg/notifications", headers={**headers, "Accept-Language": "pl-PL"},
+    )).json()
+    assert polish[0]["text"] == "Twoja mapa M ma teraz status: Do aktualizacji."
+    assert polish[2]["text"] == "B zabrał ci #1 na A - T {x}."
+
+
+async def test_game_is_told_about_new_notifications(fake_data, monkeypatch):
+    from app.api.v2 import notifications
+
+    class Socket:
+        def __init__(self) -> None:
+            self.sent: list[str] = []
+
+        async def send_text(self, text: str) -> None:
+            self.sent.append(text)
+
+    socket = Socket()
+    monkeypatch.setattr(notifications, "_connected", {3: {socket}})
+    monkeypatch.setattr(notifications, "_told", {99: 5})
+    await notifications._tell_about_new()
+    await notifications._tell_about_new()  # the same one is not announced again
+    assert len(socket.sent) == 1 and "tsg.notifications" in socket.sent[0]
+    assert notifications._told == {3: 8}

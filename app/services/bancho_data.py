@@ -311,6 +311,7 @@ def score(row: dict, beatmap_id: int, *, user: dict | None = None) -> dict:
         "preserve": True,
         "processed": True,
         "has_replay": row.get("has_replay", False),
+        "pinned": bool(row.get("pinned")),
         "mods": mods(row["mods"], row.get("lazer_mods")),
         "statistics": stats,
         "maximum_statistics": maximum,
@@ -353,6 +354,13 @@ async def _profile_counts(user_id: int, mode: int) -> dict:
         _counts.clear()
     _counts[user_id, mode] = (time.monotonic() + PLAYER_CACHE_TTL, answer)
     return answer
+
+
+async def pin_score(user_id: int, score_id: int, *, pin: bool) -> None:
+    await write("pin", user_id=user_id, score_id=score_id, pin=pin)
+    # the number next to the section on the profile
+    for key in [key for key in _counts if key[0] == user_id]:
+        del _counts[key]
 
 
 async def clan_by_id(clan_id: int) -> dict | None:

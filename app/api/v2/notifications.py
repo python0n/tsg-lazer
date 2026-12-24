@@ -7,17 +7,25 @@ from datetime import UTC
 from datetime import datetime
 
 from fastapi import APIRouter
+from fastapi import Path
 from fastapi import Request
 from fastapi import WebSocket
 from fastapi import WebSocketDisconnect
+from fastapi import status
 
 from app.api.deps import CurrentUser
 from app.api.hubs.base import authenticate
+from app.services import bancho_data
+from app.services import notices
+from app.services.bancho import BanchoUnavailable
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _connected: dict[int, set[WebSocket]] = {}
+
+NOTICES_SECONDS = 10
+_told: dict[int, int] = {}  # the newest notification the game of a player was told about
 
 
 async def send_medal(user_id: int, medal: dict) -> None:
@@ -43,6 +51,49 @@ async def send_medal(user_id: int, medal: dict) -> None:
             await websocket.send_text(message)
         except Exception as e:  # noqa: BLE001 (it is just closing)
             logger.info("medal not shown to %s: %r", user_id, e)
+
+
+async def _tell_about_new() -> None:
+    for user_id in _told.keys() - _connected.keys():
+        del _told[user_id]
+    if not _connected:
+        return
+    for user_id, newest in (await notices.newest(list(_connected))).items():
+        if newest <= _told.get(user_id, 0):
+            continue
+        _told[user_id] = newest
+        for websocket in list(_connected.get(user_id, ())):
+            try:
+                # only that there is something, the game asks for it in its own language
+                await websocket.send_text(json.dumps({"event": "tsg.notifications", "data": {}}))
+            except Exception as e:  # noqa: BLE001 (it is just closing)
+                logger.info("notifications not shown to %s: %r", user_id, e)
+
+
+async def watch_notices() -> None:
+    """Runs as long as the server does."""
+    while True:
+        await asyncio.sleep(NOTICES_SECONDS)
+        try:
+            await _tell_about_new()
+        except BanchoUnavailable:
+            pass  # restarting, the next one will do
+        except Exception as e:  # noqa: BLE001
+            logger.exception(f"Notifications of the website: {e}")
+
+
+@router.get("/tsg/notifications")
+async def get_notices(user: CurrentUser, request: Request) -> list[dict]:
+    """Unread notifications from the website, in the language of the game."""
+    english = not request.headers.get("accept-language", "").lower().startswith("pl")
+    return await notices.unread(user.id, english=english)
+
+
+@router.post("/tsg/notifications/{notification_id}/read", status_code=status.HTTP_204_NO_CONTENT)
+async def read_notice(
+    user: CurrentUser, notification_id: int = Path(ge=1, le=2_147_483_647),
+) -> None:
+    await bancho_data.write("notification_read", user_id=user.id, notification_id=notification_id)
 
 
 @router.get("/notifications")

@@ -6,6 +6,7 @@ from datetime import datetime
 
 from fastapi import APIRouter
 from fastapi import HTTPException
+from fastapi import Path
 from fastapi import Query
 from fastapi import Request
 from fastapi import Response
@@ -69,6 +70,16 @@ async def download_replay(user: ActiveUser, score_id: int) -> Response:
         content, media_type="application/x-osu-replay",
         headers={"Content-Disposition": f'attachment; filename="replay-{score_id}.osr"'},
     )
+
+
+@router.put("/scores/{score_id}/pin", status_code=status.HTTP_204_NO_CONTENT)
+async def pin_score(user: ActiveUser, score_id: int = Path(ge=1, lt=2**63)) -> None:
+    await bancho_data.pin_score(user.id, score_id, pin=True)
+
+
+@router.delete("/scores/{score_id}/pin", status_code=status.HTTP_204_NO_CONTENT)
+async def unpin_score(user: ActiveUser, score_id: int = Path(ge=1, lt=2**63)) -> None:
+    await bancho_data.pin_score(user.id, score_id, pin=False)
 
 
 def _error(message: str, code: int = status.HTTP_422_UNPROCESSABLE_ENTITY) -> JSONResponse:

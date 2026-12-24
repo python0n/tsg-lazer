@@ -155,6 +155,19 @@ def fake_data(monkeypatch: pytest.MonkeyPatch, fake_bancho: FakeBancho) -> list:
         if path.endswith("map_scores"):
             row = {**SCORE, "name": "Player One", "country": "pl"}
             return {"count": 1, "scores": [row], "own": {"position": 1, "score": row}}
+        if path.endswith("notifications_newest"):
+            return {"newest": [{"user_id": 3, "id": 8}]}
+        if path.endswith("lazer/notifications"):
+            rows = [
+                (8, "first_place_lost", '{"user": "B", "map": "A - T {x}"}', "/b/1"),
+                (7, "from_the_future", "{}", "/x"),
+                (6, "replay_rejected", '{"map": "M", "reason": ""}', "//evil.test"),
+                (5, "map_status", '{"map": "M", "status": "update_available"}', None),
+            ]
+            return {"notifications": [
+                {"id": i, "type": k, "data": d, "link": link, "created_at": 1797887319}
+                for i, k, d, link in rows
+            ]}
         if path.endswith("profile_counts"):
             return {
                 "counts": {"best": 830, "firsts": 3}, "months": [{"month": "2026-12-01", "plays": 256}],
