@@ -486,3 +486,32 @@ async def test_status_of_maps(client, fake_data, monkeypatch):
     assert (await client.put("/api/v2/beatmaps/7/status?status=best", headers=headers)).status_code == 422
     assert (await client.put("/api/v2/beatmaps/403/status?status=loved", headers=headers)).status_code == 403
     assert len(sent) == 2
+
+
+async def test_statuses_of_a_big_set(monkeypatch):
+    from app.services import bancho_data
+    from app.services import maps
+    from app.services.bancho import BanchoUnavailable
+
+    asked = []
+    known = {str(i): 5 for i in range(1, 150)}
+
+    async def described(set_id):
+        return {"id": set_id, "status": "graveyard",
+                "beatmaps": [{"id": i, "status": "graveyard"} for i in range(1, 151)]}
+
+    async def lazer(path, **payload):
+        asked.append((path, payload))
+        if known is None:
+            raise BanchoUnavailable
+        return {"statuses": known}
+
+    monkeypatch.setattr(maps, "_described_set", described)
+    monkeypatch.setattr(bancho_data, "_lazer", lazer)
+    found = await maps.get_set(7)
+    assert asked == [("set_statuses", {"set_id": 7})]  # one question, not 150
+    assert {b["status"] for b in found["beatmaps"][:149]} == {"loved"}
+    assert found["beatmaps"][149]["status"] == "graveyard"  # unknown here, stays as described
+    assert found["status"] == "loved"
+    known = None
+    assert (await maps.get_set(7))["status"] == "graveyard"

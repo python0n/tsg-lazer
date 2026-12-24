@@ -30,7 +30,15 @@ def world(monkeypatch):
         state["urls"].append((url, params))
         return state["mirror"]
 
+    others = maps.bancho_data._lazer
+
+    async def lazer(path, **p):
+        if path == "set_statuses":
+            return {"statuses": {str(ROW["id"]): ROW["status"]}}
+        return await others(path, **p)
+
     monkeypatch.setattr(maps.bancho_data, "_v1", v1)
+    monkeypatch.setattr(maps.bancho_data, "_lazer", lazer)
     monkeypatch.setattr(maps, "_mirror", mirror)
     return state
 
