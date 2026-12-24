@@ -301,7 +301,8 @@ def score(row: dict, beatmap_id: int, *, user: dict | None = None) -> dict:
         "ruleset_id": ruleset,
         # the number from stable, so both clients show the same leaderboard
         "total_score": row["score"],
-        "legacy_total_score": row["score"],
+        # the client reads this one as 32 bits and would refuse the whole list
+        "legacy_total_score": min(row["score"], 2**31 - 1),
         "accuracy": row["acc"] / 100,
         "pp": float(row["pp"]) if counts else None,
         "max_combo": row["max_combo"],
