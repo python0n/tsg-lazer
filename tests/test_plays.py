@@ -159,6 +159,32 @@ def test_lost_connection_is_noted():
     assert submission.lost_parts(replays._recordings[3, 7]) == 1
 
 
+def _arrivals(real: float, seconds: int = 60, pause_at: float | None = None):
+    """Packets of a play that goes with the given speed, with delays of a poor connection."""
+    wall = song = 0.0
+    found = []
+    for i in range(seconds * 5):
+        delay = (i * 7 % 11) * 0.02
+        found.append([wall + delay, song])
+        wall += 0.2
+        song += 200 * real
+        if pause_at is not None and wall >= pause_at:
+            wall, pause_at = wall + 30, None
+    return found
+
+
+def test_pace_of_a_play():
+    from app.api.v2.schemas import ModResponse
+
+    assert submission.pace(_arrivals(1.0), 1.0) == pytest.approx(1, abs=0.01)
+    assert submission.pace(_arrivals(1.5, pause_at=20), 1.5) == pytest.approx(1, abs=0.01)
+    # says DT, but the whole game is slowed down to 75%
+    assert submission.pace(_arrivals(1.125), 1.5) == pytest.approx(0.75, abs=0.01)
+    assert submission.pace(_arrivals(1.0, seconds=8), 1.0) is None  # too short to say
+    assert submission.steady_rate([ModResponse(acronym="WU")]) is None
+    assert submission.steady_rate([ModResponse(acronym="DT")]) == 1.5
+
+
 # --- the whole way --------------------------------------------------------
 
 
@@ -217,7 +243,7 @@ BODY = {
 async def _token(client, headers, md5: str = MD5):
     return await client.post(
         f"/api/v2/beatmaps/{MAP_ID}/solo/scores",
-        data={"beatmap_hash": md5, "ruleset_id": 0}, headers=headers,
+        data={"beatmap_hash": md5, "ruleset_id": 0, "version_hash": "b" * 32}, headers=headers,
     )
 
 
@@ -233,6 +259,7 @@ async def test_score_is_saved_once(client, server):
     assert first.json()["id"] == SCORE["id"] and first.json()["position"] == 1
     assert server["submitted"][0]["user_id"] == 3
     assert server["submitted"][0]["replay"]
+    assert server["submitted"][0]["lazer"]["client"] == "b" * 32
 
     again = await client.put(url, json=BODY, headers=headers)
     assert again.status_code == 409
@@ -408,12 +435,14 @@ async def test_play_goes_on_after_a_restart(tmp_path, monkeypatch):
     replays.begin(3, 7, _state())
     replays.add(3, 7, _bundle(100, 1))
     before = replays._recordings[3, 7]
+    before.client = "a" * 32
     assert replays.save_for_restart() == 1
     replays._recordings.clear()
     assert replays.load_after_restart() == 1
     assert not list(tmp_path.iterdir())  # used once
     after = replays._recordings[3, 7]
     assert (after.frames, after.packets, after.mods) == (before.frames, before.packets, before.mods)
+    assert (after.arrivals, after.client) == (before.arrivals, before.client)
     assert abs(after.started - before.started) < 5
     # the client says "begin" again and sends the rest
     replays.begin(3, 7, _state())

@@ -84,6 +84,37 @@ def played_seconds(
     return sum(step for step in steps if 0 < step < 500) / 1000 / rate
 
 
+# packets come about five times a second, so this is five seconds of a play
+PACE_WINDOW = 25
+
+
+def pace(arrivals: list[list[float]], rate: float | None) -> float | None:
+    """How fast the song went by the clock of the server, 1.0 when as fast as the mods say.
+
+    A program that slows the whole game down slows every clock the client has, so nothing in
+    the replay shows it; only here the play takes longer than its song. A pause, a skipped
+    intro or a bad connection spoils just the windows it is in, so the middle one is taken.
+    """
+    if not rate:
+        return None
+    windows = []
+    for start in range(0, len(arrivals) - PACE_WINDOW, 5):
+        (wall, song), (wall_end, song_end) = arrivals[start], arrivals[start + PACE_WINDOW]
+        if wall_end - wall > 1 and song_end > song:
+            windows.append((song_end - song) / 1000 / (wall_end - wall) / rate)
+    if len(windows) < 10:
+        return None
+    return round(sorted(windows)[len(windows) // 2], 3)
+
+
+def steady_rate(mods: list) -> float | None:
+    """The speed of the whole play, None when a mod changes it on the way."""
+    if any(mod.acronym in ("WU", "WD", "AS") for mod in mods):
+        return None
+    usual = next((RATES[mod.acronym] for mod in mods if mod.acronym in RATES), 1.0)
+    return play_speed(mods) or usual
+
+
 def lost_parts(recording: replays.Recording) -> int:
     """How many times the connection was lost during the play, with hits missing in the replay."""
     def hits(packet: dict) -> int:
@@ -197,6 +228,8 @@ async def save(user: User, token: PlayToken, sent: ScoreSubmissionRequest) -> di
                 "maximum_statistics": sent.maximum_statistics,
                 "guessed": converted["guessed"],
                 "lost_parts": lost_parts(recording),
+                "pace": pace(recording.arrivals, steady_rate(sent.mods)),
+                "client": recording.client,
             },
         },
     )

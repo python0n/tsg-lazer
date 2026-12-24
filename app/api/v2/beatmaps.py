@@ -1,6 +1,7 @@
 """Beatmap and beatmapset endpoints."""
 
 import asyncio
+import re
 from datetime import UTC
 from datetime import datetime
 from typing import Literal
@@ -23,6 +24,7 @@ from app.core.config import get_settings
 from app.models.score import PlayToken
 from app.services import bancho_data
 from app.services import maps
+from app.services import replays
 from app.services import tags
 from app.services.bancho import BanchoUnavailable
 
@@ -145,6 +147,7 @@ async def create_score_token(
     beatmap_id: int,
     beatmap_hash: str = Form(..., pattern="^[0-9a-f]{32}$"),
     ruleset_id: int = Form(0, ge=0, le=3),
+    version_hash: str = Form("", max_length=64),
 ) -> ScoreTokenResponse | JSONResponse:
     """The client asks for this right before a play; no token, no score."""
     if not (get_settings().scores_enabled or get_settings().scores_test):
@@ -169,4 +172,6 @@ async def create_score_token(
     )
     db.add(token)
     await db.flush()
+    if re.fullmatch("[0-9a-f]{32}", version_hash):
+        replays.note_client(user.id, token.id, version_hash)
     return ScoreTokenResponse(id=token.id, created_at=token.created_at)

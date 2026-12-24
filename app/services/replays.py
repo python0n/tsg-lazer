@@ -44,6 +44,9 @@ class Recording:
     updated: float = field(default_factory=time.monotonic)
     frames: list[list[float | None]] = field(default_factory=list)
     packets: list[dict[str, Any]] = field(default_factory=list)
+    # [seconds since the start by the clock of the server, time in the song in ms]
+    arrivals: list[list[float]] = field(default_factory=list)
+    client: str | None = None  # hash of the game that asked for the token
     finished: bool = False
     too_long: bool = False
     changed: asyncio.Event = field(default_factory=asyncio.Event)
@@ -57,6 +60,12 @@ class Recording:
 
 
 _recordings: dict[tuple[int, int], Recording] = {}
+_clients: dict[int, tuple[int, str]] = {}  # user -> token and hash of their newest play
+
+
+def note_client(user_id: int, token: int, version_hash: str) -> None:
+    """Which build of the game asked for a token, before the play begins."""
+    _clients[user_id] = (token, version_hash)
 
 
 def _drop_old() -> None:
@@ -81,9 +90,10 @@ def begin(user_id: int, token: int | None, state: SpectatorState) -> None:
     for key, other in list(_recordings.items()):
         if key[0] == user_id and not other.finished:
             del _recordings[key]
+    newest, client = _clients.get(user_id, (None, None))
     _recordings[user_id, token] = Recording(
         user_id=user_id, token=token, beatmap_id=state.beatmap_id, ruleset_id=state.ruleset_id,
-        mods=[mod.acronym for mod in state.mods],
+        mods=[mod.acronym for mod in state.mods], client=client if newest == token else None,
     )
 
 
@@ -110,6 +120,10 @@ def add(user_id: int, token: int | None, bundle: FrameDataBundle) -> None:
         },
     )
     recording.updated = time.monotonic()
+    if bundle.frames:
+        recording.arrivals.append(
+            [round(recording.updated - recording.started, 3), round(time_of_packet, 1)],
+        )
     recording.changed.set()
 
 
@@ -129,7 +143,7 @@ def discard(user_id: int, token: int) -> None:
 # The client connects again and sends the rest of its frames, so what was already recorded
 # has to outlive the process. Without it the score is refused: a part of the replay is missing.
 
-_KEPT = ("user_id", "token", "beatmap_id", "ruleset_id", "mods", "frames", "packets", "finished", "too_long")
+_KEPT = ("user_id", "token", "beatmap_id", "ruleset_id", "mods", "frames", "packets", "finished", "too_long", "arrivals", "client")
 
 
 def _kept_file() -> Path:
