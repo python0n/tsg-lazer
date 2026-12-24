@@ -99,10 +99,11 @@ REFUSALS = {
 }
 
 
-async def write(path: str, **payload: Any) -> dict:
+async def write(path: str, *, timeout: float | None = None, **payload: Any) -> dict:
     """Something a player sends in; when bancho refuses, the player is told why."""
     try:
-        response = await _get_client().post(f"/v1/lazer/{path}", json=payload)
+        slow = {"timeout": timeout} if timeout else {}
+        response = await _get_client().post(f"/v1/lazer/{path}", json=payload, **slow)
     except httpx.HTTPError as e:
         logger.error("bancho unreachable: %r", e)
         raise BanchoUnavailable from e
@@ -112,6 +113,18 @@ async def write(path: str, **payload: Any) -> dict:
         logger.error("bancho answered %s for %s", response.status_code, path)
         raise BanchoUnavailable
     return response.json()
+
+
+# what a nominator can choose, in the names of the lazer api
+NEW_STATUS = {"pending": 0, "ranked": 2, "approved": 3, "qualified": 4, "loved": 5}
+
+
+async def change_map_status(user_id: int, status: str, **which: int) -> dict:
+    """`map_id` for one difficulty or `set_id` for all of them; bancho checks the privileges."""
+    # files of difficulties nobody has played yet are downloaded first
+    return await write(
+        "map_status", timeout=60.0, user_id=user_id, status=NEW_STATUS[status], **which,
+    )
 
 
 # --- shapes ---------------------------------------------------------------
@@ -396,6 +409,7 @@ async def _user(player: dict, mode: int) -> dict:
         ),
         "is_admin": is_admin(info["priv"]),
         "is_staff": is_staff(info["priv"]),
+        "tsg_nominator": bool(info["priv"] & int(Privileges.NOMINATOR)),
         "is_restricted": False,
         "playmode": RULESETS[mode % 4],
         # only the TSG client knows this one

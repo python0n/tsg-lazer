@@ -19,6 +19,7 @@ from fastapi.responses import RedirectResponse
 from app.api.deps import ActiveUser
 from app.api.deps import DbSession
 from app.api.deps import OptionalUser
+from app.api.hubs.metadata import broadcast_beatmap_updates
 from app.api.v2.schemas import ScoreTokenResponse
 from app.core.config import get_settings
 from app.models.score import PlayToken
@@ -115,6 +116,41 @@ async def get_beatmapset(user: OptionalUser, beatmapset_id: int) -> dict:
     own = await bancho_data.favourites(user.id) if user else []
     found = await tags.on_set(found, user.id if user else None)
     return {**found, "has_favourited": beatmapset_id in own}
+
+
+MapStatus = Literal["ranked", "approved", "qualified", "loved", "pending"]
+_background: set[asyncio.Task] = set()
+
+
+async def _change_status(user: ActiveUser, new_status: str, **which: int) -> dict:
+    """The whole set as it is after the change, so the client can update its own copy."""
+    result = await bancho_data.change_map_status(user.id, new_status, **which)
+    if not result["changed"]:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail="The map could not be downloaded")
+    # everybody else who has this set sees the new status without selecting it
+    task = asyncio.create_task(broadcast_beatmap_updates([result["set_id"]]))
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+    return {**await get_beatmapset(user, result["set_id"]), "tsg_not_changed": result["failed"]}
+
+
+@router.put("/beatmapsets/{beatmapset_id}/status")
+async def set_beatmapset_status(
+    user: ActiveUser,
+    beatmapset_id: int = Path(ge=1, le=2_147_483_647),
+    new_status: MapStatus = Query(alias="status"),
+) -> dict:
+    """Every difficulty at once, only for nominators."""
+    return await _change_status(user, new_status, set_id=beatmapset_id)
+
+
+@router.put("/beatmaps/{beatmap_id}/status")
+async def set_beatmap_status(
+    user: ActiveUser,
+    beatmap_id: int = Path(ge=1, le=2_147_483_647),
+    new_status: MapStatus = Query(alias="status"),
+) -> dict:
+    return await _change_status(user, new_status, map_id=beatmap_id)
 
 
 @router.post("/beatmapsets/{beatmapset_id}/favourites")

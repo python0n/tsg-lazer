@@ -444,3 +444,45 @@ async def test_game_is_told_about_new_notifications(fake_data, monkeypatch):
     await notifications._tell_about_new()  # the same one is not announced again
     assert len(socket.sent) == 1 and "tsg.notifications" in socket.sent[0]
     assert notifications._told == {3: 8}
+
+
+async def test_status_of_maps(client, fake_data, monkeypatch):
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from app.api.v2 import beatmaps
+    from app.services import bancho_data
+    from app.services import maps
+
+    sent, told = [], []
+
+    async def write(path, *, timeout=None, **payload):
+        if payload.get("map_id") == 403:
+            raise HTTPException(403, detail="You can't do that right now")
+        sent.append((path, payload))
+        return {"set_id": 5, "changed": [7], "failed": [8]}
+
+    async def tell(ids):
+        told.append(ids)
+
+    async def get_set(set_id):
+        return {"id": set_id, "status": "loved", "beatmaps": []}
+
+    monkeypatch.setattr(bancho_data, "write", write)
+    monkeypatch.setattr(beatmaps, "broadcast_beatmap_updates", tell)
+    monkeypatch.setattr(maps, "get_set", get_set)
+
+    url = "/api/v2/beatmaps/7/status?status=loved"
+    assert (await client.put(url)).status_code == 401
+    headers = await _login(client)
+    r = await client.put(url, headers=headers)
+    assert r.json()["id"] == 5 and r.json()["tsg_not_changed"] == [8]
+    assert sent[-1] == ("map_status", {"user_id": 3, "status": 5, "map_id": 7})
+    await client.put("/api/v2/beatmapsets/5/status?status=pending", headers=headers)
+    assert sent[-1] == ("map_status", {"user_id": 3, "status": 0, "set_id": 5})
+    await asyncio.sleep(0)  # told in the background
+    assert told == [[5], [5]]
+    assert (await client.put("/api/v2/beatmaps/7/status?status=best", headers=headers)).status_code == 422
+    assert (await client.put("/api/v2/beatmaps/403/status?status=loved", headers=headers)).status_code == 403
+    assert len(sent) == 2
