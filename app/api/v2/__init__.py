@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.api.v2 import beatmaps
 from app.api.v2 import blocks
+from app.api.v2 import bss
 from app.api.v2 import chat
 from app.api.v2 import feedback
 from app.api.v2 import friends
@@ -26,6 +27,7 @@ router.include_router(oauth.router, tags=["OAuth"])
 router.include_router(me.router, tags=["Me"])
 router.include_router(users.router, tags=["Users"])
 router.include_router(beatmaps.router, tags=["Beatmaps"])
+router.include_router(bss.router, tags=["BSS"])
 router.include_router(scores.router, tags=["Scores"])
 router.include_router(site.router, tags=["Site"])  # before rankings: /rankings/kudosu
 router.include_router(rankings.router, tags=["Rankings"])
