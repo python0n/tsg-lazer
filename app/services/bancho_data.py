@@ -43,14 +43,17 @@ def ruleset_id(name: str | None) -> int:
 
 
 # plays with the cheat mods of the TSG client; the second one also with the relax mod
+# numbers of the first ruleset, the others follow; there is no relax in mania
 CHEAT_MODES = {"cheat": 12, "cheatrelax": 16}
-CHEAT_MODS = {"AA", "RXC", "TW", "HDR", "FLR", "ARC"}
+CHEAT_MODS = {"AA", "RXC", "TW", "HDR", "FLR", "ARC", "SSC", "ADC", "CAS"}
 
 
 def variant_mode(ruleset: int, variant: str | None) -> int | None:
     """The mode of bancho for a variant, None where TSG has no such ranking."""
-    if variant in CHEAT_MODES:
-        return CHEAT_MODES[variant] if ruleset == 0 else None
+    if variant == "cheat":
+        return ruleset + CHEAT_MODES["cheat"]
+    if variant == "cheatrelax":
+        return ruleset + CHEAT_MODES["cheatrelax"] if ruleset < 3 else None
     if variant == "relax":
         return ruleset + 4 if ruleset < 3 else None
     if variant == "autopilot":
@@ -59,9 +62,8 @@ def variant_mode(ruleset: int, variant: str | None) -> int | None:
 
 
 def variant_name(mode: int) -> str:
-    for name, cheat_mode in CHEAT_MODES.items():
-        if mode == cheat_mode:
-            return name
+    if mode >= CHEAT_MODES["cheat"]:
+        return "cheat" if mode < CHEAT_MODES["cheatrelax"] else "cheatrelax"
     return "normal" if mode < 4 else "autopilot" if mode == 8 else "relax"
 
 
@@ -423,7 +425,7 @@ async def _user(player: dict, mode: int) -> dict:
         "profile_order": ["top_ranks", "historical"],
         "statistics": (
             statistics(player["stats"][str(mode)], mode) if str(mode) in player["stats"]
-            else statistics(NOTHING_PLAYED, mode) if mode in CHEAT_MODES.values()
+            else statistics(NOTHING_PLAYED, mode) if mode >= CHEAT_MODES["cheat"]
             else None
         ),
         "statistics_rulesets": everything,

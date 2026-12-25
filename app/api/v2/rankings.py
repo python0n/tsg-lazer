@@ -23,7 +23,7 @@ async def get_rankings(
     if ranking_type == "country":
         ranking = await data.countries(ruleset)
         return {"ranking": ranking, "cursor": None, "total": len(ranking)}
-    if ranking_type in ("autopilot", *data.CHEAT_MODES):
+    if ranking_type == "autopilot":
         ruleset = 0  # osu! only
     if ranking_type in ("relax", "autopilot", *data.CHEAT_MODES):
         mode_id = data.variant_mode(ruleset, ranking_type)

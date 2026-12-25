@@ -175,9 +175,12 @@ async def test_relax_profile(client, fake_data):
 
 async def test_cheat_rankings(client, fake_data):
     for name, mode in (("cheat", 12), ("cheatrelax", 16)):
-        for ruleset in ("osu", "mania"):  # osu! only, whatever was open before
+        for number, ruleset in enumerate(("osu", "taiko", "fruits", "mania")):
             r = (await client.get(f"/api/v2/rankings/{ruleset}/{name}")).json()
-            assert fake_data[-1][1]["mode"] == mode
+            if (name, ruleset) == ("cheatrelax", "mania"):  # there is no relax in mania
+                assert r["ranking"] == []
+                continue
+            assert fake_data[-1][1]["mode"] == mode + number
             assert r["ranking"][0]["user"]["tsg_variant"] == name
 
         user = (await client.get(f"/api/v2/users/3/osu?variant={name}")).json()
@@ -191,6 +194,11 @@ async def test_cheat_rankings(client, fake_data):
         assert (fake_data[-1][1]["mode"], fake_data[-1][1]["mods"]) == (mode, None)
         await client.get(url + "&mods[]=HD&mods[]=AA&mods[]=TW")
         assert (fake_data[-1][1]["mode"], fake_data[-1][1]["mods"]) == (mode, 8)
-        assert (await client.get(url.replace("osu", "taiko"))).json()["score_count"] == 0
+        await client.get(url.replace("osu", "taiko") + "&mods[]=RXC&mods[]=SSC")
+        assert (fake_data[-1][1]["mode"], fake_data[-1][1]["mods"]) == (mode + 1, None)
 
-    assert (await client.get("/api/v2/users/3/scores/best?mode=taiko&variant=cheat")).json() == []
+    await client.get("/api/v2/users/3/scores/best?mode=taiko&variant=cheat")
+    assert fake_data[-1][1]["mode"] == 13
+    user = (await client.get("/api/v2/users/3/mania?variant=cheat")).json()
+    assert (user["tsg_variant"], user["playmode"], user["statistics"]["pp"]) == ("cheat", "mania", 0)
+    assert (await client.get("/api/v2/users/3/scores/best?mode=mania&variant=cheatrelax")).json() == []

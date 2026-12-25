@@ -100,7 +100,7 @@ public static class Conversion
 
     // cheats of the TSG client: played openly, saved in rankings of their own.
     // they change nothing in how a play is counted, so only the replay file knows about them
-    private static readonly HashSet<string> cheats = new HashSet<string> { "AA", "RXC", "TW", "HDR", "FLR", "ARC" };
+    private static readonly HashSet<string> cheats = new HashSet<string> { "AA", "RXC", "TW", "HDR", "FLR", "ARC", "SSC", "ADC", "CAS" };
 
     private static bool isRanked(Mod mod, int rulesetId) => mod switch
     {
@@ -114,8 +114,6 @@ public static class Conversion
     public static ConversionResult Convert(ConversionRequest request)
     {
         bool cheating = request.Mods.Any(m => cheats.Contains(m.Acronym));
-        if (cheating && request.RulesetId != 0)
-            return refuse("cheats work only in osu!");
         if (cheating && request.Mods.Any(m => m.Acronym == "AP"))
             return refuse("there is no ranking for cheats with Autopilot");
 
