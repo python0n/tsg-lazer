@@ -456,6 +456,7 @@ class MultiplayerRoomUser:
             self.ruleset_id,  # Key 5
             self.beatmap_id,  # Key 6
             self.voted_to_skip_intro,  # Key 7
+            0,  # Key 8 - Role: TSG has no referees
         ]
 
     @classmethod
@@ -505,6 +506,7 @@ class MultiplayerRoomSettings:
     queue_mode: QueueMode = QueueMode.HOST_ONLY
     auto_start_duration: timedelta = field(default_factory=lambda: timedelta(0))
     auto_skip: bool = False
+    max_participants: int | None = None
 
     def to_msgpack(self) -> list:
         """Serialize to MessagePack array format."""
@@ -519,6 +521,7 @@ class MultiplayerRoomSettings:
             int(self.queue_mode),  # Key 4
             duration_ticks,  # Key 5 - TimeSpan as ticks
             self.auto_skip,  # Key 6
+            self.max_participants,  # Key 7
         ]
 
     @classmethod
@@ -536,6 +539,7 @@ class MultiplayerRoomSettings:
                 queue_mode=QueueMode(data[4]) if len(data) > 4 else QueueMode.HOST_ONLY,
                 auto_start_duration=duration,
                 auto_skip=data[6] if len(data) > 6 else False,
+                max_participants=data[7] if len(data) > 7 else None,
             )
         # Handle dict format
         duration_val = data.get("autoStartDuration") or data.get("auto_start_duration") or 0
@@ -578,7 +582,8 @@ class MultiplayerPlaylistItem:
 
     def to_msgpack(self) -> list:
         """Serialize to MessagePack array format."""
-        played_at_str = self.played_at.isoformat() if self.played_at else None
+        # DateTimeOffset: the moment and the offset in minutes
+        played_at = [msgpack.Timestamp.from_datetime(self.played_at), 0] if self.played_at else None
         return [
             self.id,  # Key 0
             self.owner_id,  # Key 1
@@ -589,7 +594,7 @@ class MultiplayerPlaylistItem:
             [m.to_msgpack() for m in self.allowed_mods],  # Key 6
             self.expired,  # Key 7
             self.playlist_order,  # Key 8
-            played_at_str,  # Key 9
+            played_at,  # Key 9
             self.star_rating,  # Key 10
             self.freestyle,  # Key 11
         ]
@@ -610,7 +615,7 @@ class MultiplayerPlaylistItem:
                 allowed_mods=APIMod.from_list(allowed_mods),
                 expired=data[7] if len(data) > 7 else False,
                 playlist_order=data[8] if len(data) > 8 else 0,
-                played_at=None,  # Parse from ISO string if needed
+                played_at=None,  # only the server knows it
                 star_rating=data[10] if len(data) > 10 else 0.0,
                 freestyle=data[11] if len(data) > 11 else False,
             )

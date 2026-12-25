@@ -14,7 +14,8 @@ TSG Lazer  --->  tsg-lazer (FastAPI)  --->  bancho.py-ex  --->  MySQL, Redis
                        +--->  tsg-lazer-rules (.NET)
 ```
 
-- **`app/`** (Python, FastAPI): OAuth login, REST API v2 and the SignalR hubs (`/spectator`, `/metadata`).
+- **`app/`** (Python, FastAPI): OAuth login, REST API v2 and the SignalR hubs (`/spectator`, `/metadata`,
+  `/multiplayer`).
   Its own database holds only tokens and settings of the client. Accounts, scores, friends, blocks, clans, comments,
   favourites, medals and map statuses are read from and written to bancho through `/v1/lazer/*`.
 - **`rules/`** (C#, the osu.Game packages from NuGet): counts a play again from its replay with the score formula of
@@ -25,7 +26,7 @@ TSG Lazer  --->  tsg-lazer (FastAPI)  --->  bancho.py-ex  --->  MySQL, Redis
 - Score, accuracy, combo and grade are counted from the judgements like in stable, so both clients share a leaderboard.
 - Every mod that can be played is saved. Ranked are the mods of stable, the ones ranked officially and any speed of
   DT, NC, HT and DC. The rest is kept without pp.
-- Relax and Autopilot go to their own modes. Plays with the cheat mods of the TSG client go to modes 12 and 16.
+- Relax and Autopilot go to their own modes. Plays with the cheat mods of the TSG client go to modes 12-18.
 - When bancho restarts, a finished play waits for it (up to a minute) and is sent again. The same replay is never saved
   twice.
 - The play is checked against the real time that passed, the map and the mods of the replay.
@@ -38,8 +39,13 @@ TSG Lazer  --->  tsg-lazer (FastAPI)  --->  bancho.py-ex  --->  MySQL, Redis
 
 ### Maps
 - Statuses come from bancho, descriptions from mirrors, including the maps uploaded to our server (BSS).
+- Maps from the editor of lazer go to the same place as those sent from stable.
 
-Multiplayer and the in-game chat are not there yet.
+### Live
+- Chat: channels and messages are in bancho, which tells the gateway at once what is new.
+- Spectating works between both clients: frames are translated from one format to the other.
+- Multiplayer rooms (`app/services/rooms.py`) are only for lazer and live in memory. Plays from them are saved like any
+  other.
 
 ## Running
 

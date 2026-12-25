@@ -12,7 +12,9 @@ from fastapi.responses import JSONResponse
 
 from app.api.deps import ActiveUser
 from app.api.deps import CurrentUser
+from app.api.v2.notifications import send_to
 from app.services import chat
+from app.services import rooms
 
 router = APIRouter()
 
@@ -21,6 +23,12 @@ UserId = Annotated[int, Form(ge=1, le=1_000_000_000)]
 Text = Annotated[str, Form(max_length=5000)]
 
 PM_CHANNELS = 1_000_000_000  # as in bancho: + id of the other player
+
+
+def _room(user_id: int, channel_id: int) -> rooms.Room | None:
+    """The multiplayer room of the player, when this is its channel."""
+    room = rooms.room_of(user_id)
+    return room if room is not None and room.data.channel_id == channel_id else None
 
 
 def _refused(reason: str) -> JSONResponse:
@@ -70,7 +78,8 @@ async def first_message(
 
 @router.get("/chat/channels/{channel_id}")
 async def get_channel(user: CurrentUser, channel_id: ChannelId) -> dict:
-    found = await chat.one(user.id, channel_id)
+    room = _room(user.id, channel_id)
+    found = chat.room_channel(room) if room else await chat.one(user.id, channel_id)
     if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
     return {"channel": found, "users": []}
@@ -78,6 +87,8 @@ async def get_channel(user: CurrentUser, channel_id: ChannelId) -> dict:
 
 @router.put("/chat/channels/{channel_id}/users/{user_id}")
 async def join(user: CurrentUser, channel_id: ChannelId, user_id: int) -> dict:
+    if room := _room(user.id, channel_id):
+        return chat.room_channel(room)
     found = await chat.one(user.id, channel_id, join=True) if user_id == user.id else None
     if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
@@ -88,7 +99,7 @@ async def join(user: CurrentUser, channel_id: ChannelId, user_id: int) -> dict:
     "/chat/channels/{channel_id}/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT,
 )
 async def leave(user: CurrentUser, channel_id: ChannelId, user_id: int) -> None:
-    if user_id == user.id:
+    if user_id == user.id and not rooms.is_channel(channel_id):
         await chat.leave(user.id, channel_id)
 
 
@@ -96,6 +107,8 @@ async def leave(user: CurrentUser, channel_id: ChannelId, user_id: int) -> None:
 async def get_messages(
     user: CurrentUser, channel_id: ChannelId, limit: int = Query(50, ge=1, le=50),
 ) -> list:
+    if room := _room(user.id, channel_id):
+        return room.messages[-limit:]
     found = await chat.messages(user.id, channel_id, limit)
     if found is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND)
@@ -107,7 +120,10 @@ async def post_message(
     user: ActiveUser, channel_id: ChannelId, message: Text,
     is_action: Annotated[bool, Form()] = False, uuid: Annotated[str, Form()] = "",
 ) -> dict | JSONResponse:
-    sent = await chat.send(user.id, channel_id, message, is_action, uuid)
+    if room := _room(user.id, channel_id):
+        sent = await chat.send_to_room(room, user.id, message, is_action, uuid, send_to)
+    else:
+        sent = await chat.send(user.id, channel_id, message, is_action, uuid)
     return _refused(sent) if isinstance(sent, str) else sent
 
 
@@ -117,7 +133,8 @@ async def post_message(
 async def mark_as_read(
     user: CurrentUser, channel_id: ChannelId, message_id: Annotated[int, Path(ge=0, le=2**62)],
 ) -> None:
-    await chat.read(user.id, channel_id, message_id)
+    if not rooms.is_channel(channel_id):
+        await chat.read(user.id, channel_id, message_id)
 
 
 @router.get("/chat/presence")

@@ -39,6 +39,10 @@ SIGNALR_RECORD_SEPARATOR = "\x1e"
 PING_INTERVAL = 10.0
 
 
+class HubError(Exception):
+    """The client shows the text to the player."""
+
+
 @dataclass
 class SignalRConnection:
     """Base connection tracking for SignalR hubs."""
@@ -201,6 +205,8 @@ async def _handle(websocket: WebSocket, use_messagepack: bool, message_handler, 
     try:
         if await message_handler(parsed):
             return
+    except HubError as e:
+        error = f"HubException: {e}"  # the client drops what is before the colon
     except Exception:
         logger.exception("hub method %s failed", parsed.get("target"))
         error = "An error occurred on the server"

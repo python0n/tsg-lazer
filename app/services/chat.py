@@ -20,6 +20,7 @@ import httpx
 from app.services import bancho_data
 from app.services import spectating
 from app.services.bancho import BanchoUnavailable
+from app.services.rooms import Room
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +107,34 @@ async def send(user_id: int, channel_id: int, text: str, action: bool, uuid: str
         uuid=uuid[:64],
     )
     return answer.get("refused") or message(answer["message"], channel_id)
+
+
+async def send_to_room(
+    room: Room, user_id: int, text: str, action: bool, uuid: str,
+    deliver: Callable[[int, dict], Awaitable[None]],
+) -> dict | str:
+    """Rooms are known only here, bancho just checks whether the player may write."""
+    answer = await bancho_data.write(
+        "chat_room_message", user_id=user_id, channel_id=room.data.channel_id, text=text[:2000],
+        action=action, uuid=uuid[:64],
+    )
+    if "refused" in answer:
+        return answer["refused"]
+    new = message(answer["message"], room.data.channel_id)
+    room.messages = [*room.messages[-99:], new]
+    for user in list(room.users):
+        await deliver(user.user_id, {
+            "event": "chat.message.new", "data": {"messages": [new], "users": [new["sender"]]},
+        })
+    return new
+
+
+def room_channel(room: Room) -> dict:
+    return channel({
+        "id": room.data.channel_id, "name": f"#lazermp_{room.id}", "topic": room.settings.name,
+        "type": "MULTIPLAYER", "users": len(room.users),
+        "last": room.messages[-1]["message_id"] if room.messages else None,
+    }, 0)
 
 
 def silences(since: int | None) -> list[dict]:
