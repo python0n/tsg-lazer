@@ -283,6 +283,7 @@ async def test_players_of_stable_are_online(fake_data, monkeypatch):
     monkeypatch.setattr(metadata, "user_connections", {6: "a"})
     await metadata.sync_with_stable()
     row = {"user_id": 6, "action": "playing", "text": "X", "map_id": 0, "mode": 2, "ip": "192.0.2.1"}
+    row |= {"watching": 0, "mods": 0}
     assert fake_data[-1] == ("/v1/lazer/online", {"online": [row]})
     # 8 left, 5 came, 6 is here and in stable: shown as here
     assert sent == [

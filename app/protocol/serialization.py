@@ -32,8 +32,8 @@ def serialize_argument(arg: Any) -> Any:
     If the argument has a to_msgpack() method, call it.
     Otherwise, return the argument as-is.
     """
-    if arg is None:
-        return None
+    if arg is None or isinstance(arg, ModSettings):
+        return arg
 
     if hasattr(arg, "to_msgpack"):
         return arg.to_msgpack()
@@ -52,6 +52,35 @@ def serialize_arguments(arguments: list[Any]) -> list[Any]:
     return [serialize_argument(arg) for arg in arguments]
 
 
+class ModSettings(dict):
+    """Changed settings of a mod, in the format the client has for them (see `_unpack`)."""
+
+
+def _pack(message: Any) -> bytes:
+    packer = msgpack.Packer(autoreset=False)
+
+    def write(value: Any) -> None:
+        if isinstance(value, ModSettings):
+            packer.pack_array_header(len(value))
+            for key, setting in value.items():
+                packer.pack(key)
+                packer.pack(setting)
+        elif isinstance(value, dict):
+            packer.pack_map_header(len(value))
+            for key, item in value.items():
+                write(key)
+                write(item)
+        elif isinstance(value, (list, tuple)):
+            packer.pack_array_header(len(value))
+            for item in value:
+                write(item)
+        else:
+            packer.pack(value)
+
+    write(message)
+    return packer.bytes()
+
+
 def pack_invocation(target: str, arguments: list[Any]) -> bytes:
     """Pack a SignalR invocation message.
 
@@ -65,7 +94,7 @@ def pack_invocation(target: str, arguments: list[Any]) -> bytes:
     serialized_args = serialize_arguments(arguments)
     # SignalR invocation format: [type=1, headers={}, invocationId=null, target, arguments]
     message = [1, {}, None, target, serialized_args]
-    packed = msgpack.packb(message)
+    packed = _pack(message)
     return _write_varint(len(packed)) + packed
 
 
@@ -83,14 +112,14 @@ def pack_completion(invocation_id: str | None, result: Any) -> bytes:
     # SignalR completion format: [type=3, headers={}, invocationId, resultKind=3, result]
     # resultKind: 1=error, 2=void, 3=non-void (has result)
     message = [3, {}, invocation_id, 3, serialized_result]
-    packed = msgpack.packb(message)
+    packed = _pack(message)
     return _write_varint(len(packed)) + packed
 
 
 def pack_void_completion(invocation_id: str, error: str | None = None) -> bytes:
     """Tell the client that a call without a result is done (or failed)."""
     message = [3, {}, invocation_id, 1, error] if error else [3, {}, invocation_id, 2]
-    packed = msgpack.packb(message)
+    packed = _pack(message)
     return _write_varint(len(packed)) + packed
 
 

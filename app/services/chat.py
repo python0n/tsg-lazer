@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 
 from app.services import bancho_data
+from app.services import spectating
 from app.services.bancho import BanchoUnavailable
 
 logger = logging.getLogger(__name__)
@@ -137,11 +138,19 @@ async def listen(deliver: Callable[[int, dict], Awaitable[None]]) -> None:
 
 
 async def _pass_on(event: dict[str, Any], deliver: Callable[[int, dict], Awaitable[None]]) -> None:
+    if "play" in event or "stable_watchers" in event:
+        from app.api.hubs.spectator import send_to_user
+
+        if "play" in event:
+            await spectating.on_event(event, send_to_user)
+        else:
+            await spectating.set_watchers(event["host"], event["stable_watchers"], send_to_user)
+        return
     if "silenced" in event:
         _silences.append((int(time.time()), event["silenced"]))
         return
     for user_id, channel_id in event["channels"].items():
+        new = message(event["message"], channel_id)
         await deliver(int(user_id), {
-            "event": "chat.message.new",
-            "data": {"messages": [message(event["message"], channel_id)], "users": []},
+            "event": "chat.message.new", "data": {"messages": [new], "users": [new["sender"]]},
         })

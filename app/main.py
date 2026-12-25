@@ -32,6 +32,7 @@ from app.services import chat
 from app.services import maps
 from app.services import replays
 from app.services import site
+from app.services import spectating
 from app.services.hub_state import close_hub_state_service
 from app.services.hub_state import get_hub_state_service
 
@@ -62,6 +63,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     online = asyncio.create_task(keep_in_sync())
     notices = asyncio.create_task(watch_notices())
     messages = asyncio.create_task(chat.listen(send_to))
+    frames = asyncio.create_task(spectating.pass_on_frames())
 
     yield
 
@@ -71,6 +73,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     online.cancel()
     notices.cancel()
     messages.cancel()
+    frames.cancel()
     logger.info("Shutting down py-lazer-server...")
     await close_hub_state_service()
     logger.info("Redis hub state service closed")

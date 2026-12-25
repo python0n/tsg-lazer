@@ -86,7 +86,7 @@ def test_played_time_skips_the_intro_and_counts_the_rate():
 
 def test_header_goes_to_spectators_in_the_format_of_the_client():
     header = _bundle(100, 1).to_msgpack()[0]
-    assert len(header) == 10
+    assert len(header) == 11  # the last one only for the client of TSG
     assert isinstance(header[6][0], msgpack.Timestamp) and header[6][1] == 0
     assert msgpack.packb(header)
 

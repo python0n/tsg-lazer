@@ -31,6 +31,7 @@ from app.protocol.models import BeatmapUpdates
 from app.protocol.models import UserActivity
 from app.protocol.models import UserPresence
 from app.services import bancho_data
+from app.services import spectating
 from app.services.bancho import BanchoUnavailable
 from app.services.hub_state import get_hub_state_service
 
@@ -174,18 +175,43 @@ def from_stable(entry: dict) -> UserPresence:
     return UserPresence(activity=activity, status=UserStatus.ONLINE)
 
 
+def _watched_in_stable(user_id: int) -> int:
+    """The player of stable whom this one watches, 0 when there is none."""
+    from app.api.hubs import spectator
+
+    conn = spectator.connections.get(spectator.user_connections.get(user_id, ""))
+    watched = conn.watching_users if conn is not None else set()
+    return next((other for other in sorted(watched) if other in elsewhere), 0)
+
+
+async def watched_users_changed() -> None:
+    """Somebody began or stopped watching a player, who may be in stable."""
+    try:
+        await sync_with_stable()
+    except BanchoUnavailable:
+        pass  # keep_in_sync() asks again
+
+
 async def sync_with_stable() -> None:
     here = [
-        to_stable(conn.user_id, conn.activity) | {"ip": conn.ip[:45]}
+        to_stable(conn.user_id, conn.activity) | {
+            "ip": conn.ip[:45], "watching": _watched_in_stable(conn.user_id),
+            "mods": spectating.mods_of(conn.user_id),
+        }
         for conn in (connections.get(conn_id) for conn_id in list(user_connections.values()))
         if conn is not None and conn.status != UserStatus.OFFLINE
     ]
-    answer = await bancho_data.online(here)
+    answer, watchers = await bancho_data.online(here)
+    from app.api.hubs.spectator import send_to_user
+
+    for host in list(user_connections):
+        await spectating.set_watchers(host, watchers.get(str(host), []), send_to_user)
     # somebody with both open is shown with what they do here
     now = {row["id"]: from_stable(row) for row in answer if row["id"] not in user_connections}
     before = dict(elsewhere)
     elsewhere.clear()
     elsewhere.update(now)
+    await spectating.left(before.keys() - now.keys(), send_to_user)
     for user_id in before.keys() - now.keys():
         if user_id not in user_connections:
             await _broadcast_presence_update(user_id, None, None)
@@ -296,6 +322,8 @@ async def metadata_websocket(websocket: WebSocket) -> None:
         await hub_state.set_presence(conn.user_id, conn.activity, conn.status)
         await _broadcast_presence_update(conn.user_id, conn.activity, conn.status)
         await refresh_friends(conn.user_id)
+        # the chat needs them on the list in bancho right away
+        await watched_users_changed()
 
         async def on_ping() -> None:
             """Refresh presence TTL on ping."""

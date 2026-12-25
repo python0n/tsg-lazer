@@ -681,9 +681,10 @@ async def tagged_sets(tag_id: int, limit: int, offset: int) -> list[int]:
     return answer.get("sets", [])
 
 
-async def online(players: list[dict]) -> list[dict]:
-    """Tell bancho who plays here, get to know who is in stable."""
-    return (await _lazer("online", online=players)).get("online", [])
+async def online(players: list[dict]) -> tuple[list[dict], dict[str, list]]:
+    """Tell bancho who plays here, get to know who is in stable and whom of ours they watch."""
+    answer = await _lazer("online", online=players)
+    return answer.get("online", []), answer.get("stable_watchers", {})
 
 
 async def clan_page(clan_id: int, tag: str, mode: int) -> dict | None:

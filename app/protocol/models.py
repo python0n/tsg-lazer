@@ -32,6 +32,7 @@ from app.protocol.enums import ReplayButtonState
 from app.protocol.enums import SpectatedUserState
 from app.protocol.enums import UserActivityType
 from app.protocol.enums import UserStatus
+from app.protocol.serialization import ModSettings
 
 
 def _stats_to_msgpack(stats: dict[str, int]) -> dict[int, int]:
@@ -77,9 +78,7 @@ class APIMod:
 
     def to_msgpack(self) -> list:
         """Serialize to MessagePack array format."""
-        # the client reads settings as an array in a format of its own, so only
-        # the lack of them can be sent; spectators see such a mod with defaults
-        return [self.acronym, []]
+        return [self.acronym, ModSettings(self.settings or {})]
 
     @classmethod
     def from_msgpack(cls, data: list | dict) -> APIMod:
@@ -218,6 +217,8 @@ class FrameHeader:
     mods: list[APIMod] | None = None  # Nullable for backwards compatibility
     total_score_without_mods: int | None = None
     pauses: list[int] | None = None
+    # only in the client of TSG: the score as stable counts it
+    stable_score: int | None = None
 
     def to_msgpack(self) -> list:
         """Serialize to MessagePack array format."""
@@ -234,6 +235,7 @@ class FrameHeader:
             [m.to_msgpack() for m in self.mods] if self.mods is not None else None,  # Key 7
             self.total_score_without_mods,  # Key 8
             self.pauses,  # Key 9
+            self.stable_score,  # Key 10
         ]
 
     @classmethod
@@ -254,6 +256,7 @@ class FrameHeader:
                 mods=APIMod.from_list(mods_data) if mods_data is not None else None,
                 total_score_without_mods=data[8] if len(data) > 8 else None,
                 pauses=data[9] if len(data) > 9 else None,
+                stable_score=data[10] if len(data) > 10 else None,
             )
         stats_data = data.get("statistics") or {}
         sps_data = data.get("scoreProcessorStatistics") or data.get("score_processor_statistics")

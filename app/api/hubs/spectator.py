@@ -17,6 +17,7 @@ from fastapi import WebSocket
 from fastapi import WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
+from app.api.hubs import metadata
 from app.api.hubs.base import SignalRConnection
 from app.api.hubs.base import authenticate
 from app.api.hubs.base import generate_connection_id
@@ -29,6 +30,7 @@ from app.protocol.models import FrameDataBundle
 from app.protocol.models import SpectatorState
 from app.protocol.models import SpectatorUser
 from app.services import replays
+from app.services import spectating
 from app.services.hub_state import get_hub_state_service
 
 logger = logging.getLogger(__name__)
@@ -75,7 +77,7 @@ async def _broadcast_to_watchers(target_user_id: int, target: str, arguments: li
             logger.warning(f"Failed to send to spectator watcher user {watcher_user_id}: {e}")
 
 
-async def _send_to_user(user_id: int, target: str, arguments: list) -> None:
+async def send_to_user(user_id: int, target: str, arguments: list) -> None:
     """Send a message to a specific user on the spectator hub."""
     conn_id = user_connections.get(user_id)
     if not conn_id:
@@ -97,7 +99,7 @@ async def send_user_score_processed(user_id: int, score_id: int) -> None:
     This is called after score submission to trigger the client to
     fetch updated user statistics for the "Overall Ranking" panel.
     """
-    await _send_to_user(user_id, "UserScoreProcessed", [user_id, score_id])
+    await send_to_user(user_id, "UserScoreProcessed", [user_id, score_id])
     logger.info(f"Sent UserScoreProcessed for user {user_id}, score {score_id}")
 
 
@@ -169,6 +171,7 @@ async def spectator_websocket(websocket: WebSocket) -> None:
                     "UserBeganPlaying",
                     [conn.user_id, current_state.to_msgpack()],
                 )
+                spectating.began(conn.user_id, current_state)
                 logger.info(f"User {conn.user_id} began playing beatmap {current_state.beatmap_id}")
 
             elif target in ("SendFrameData", "SendFrameDataV2"):
@@ -181,6 +184,7 @@ async def spectator_websocket(websocket: WebSocket) -> None:
                     "UserSentFrames",
                     [conn.user_id, frame_bundle.to_msgpack()],
                 )
+                spectating.sent_frames(conn.user_id, frame_bundle)
 
             elif target in ("EndPlaySession", "EndPlaySessionV2"):
                 if target.endswith("V2"):
@@ -203,6 +207,7 @@ async def spectator_websocket(websocket: WebSocket) -> None:
                     "UserFinishedPlaying",
                     [conn.user_id, final_state.to_msgpack()],
                 )
+                spectating.finished(conn.user_id, final_state.state)
                 current_state = None
                 score_token = None
                 logger.info(f"User {conn.user_id} finished playing")
@@ -226,11 +231,12 @@ async def spectator_websocket(websocket: WebSocket) -> None:
 
                 # Notify target user
                 watcher = SpectatorUser(online_id=conn.user_id, username=account.name)
-                await _send_to_user(
+                await send_to_user(
                     target_user_id,
                     "UserStartedWatching",
                     [[watcher.to_msgpack()]],
                 )
+                await metadata.watched_users_changed()
                 logger.info(f"User {conn.user_id} started watching user {target_user_id}")
 
             elif target == "EndWatchingUser":
@@ -238,7 +244,9 @@ async def spectator_websocket(websocket: WebSocket) -> None:
                 conn.watching_users.discard(target_user_id)
 
                 await hub_state.remove_watcher(conn.user_id, target_user_id)
-                await _send_to_user(target_user_id, "UserEndedWatching", [conn.user_id])
+                await send_to_user(target_user_id, "UserEndedWatching", [conn.user_id])
+                spectating.stopped_watching(conn.user_id, target_user_id)
+                await metadata.watched_users_changed()
                 logger.info(f"User {conn.user_id} stopped watching user {target_user_id}")
 
         # Run message loop
@@ -251,6 +259,7 @@ async def spectator_websocket(websocket: WebSocket) -> None:
     finally:
         # Cleanup Redis state
         if conn.is_playing:
+            spectating.finished(conn.user_id, SpectatedUserState.QUIT)
             await hub_state.remove_playing(conn.user_id)
             if current_state:
                 await _broadcast_to_watchers(
