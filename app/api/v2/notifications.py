@@ -28,6 +28,15 @@ NOTICES_SECONDS = 10
 _told: dict[int, int] = {}  # the newest notification the game of a player was told about
 
 
+async def send_to(user_id: int, event: dict) -> None:
+    """To every game a player has open."""
+    for websocket in list(_connected.get(user_id, ())):
+        try:
+            await websocket.send_text(json.dumps(event))
+        except Exception as e:  # noqa: BLE001 (it is just closing)
+            logger.info("%s not sent to %s: %r", event["event"], user_id, e)
+
+
 async def send_medal(user_id: int, medal: dict) -> None:
     """The client shows the medal on the whole screen when it gets this."""
     message = json.dumps({

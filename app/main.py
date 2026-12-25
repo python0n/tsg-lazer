@@ -22,11 +22,13 @@ from app.api.internal import router as internal_router
 from app.api.v2 import router as api_v2_router
 from app.api.v2.oauth import router as oauth_router
 from app.api.v2.notifications import notifications_websocket
+from app.api.v2.notifications import send_to
 from app.api.v2.notifications import watch_notices
 from app.core.config import get_settings
 from app.core.database import close_db
 from app.core.database import init_db
 from app.services import bancho
+from app.services import chat
 from app.services import maps
 from app.services import replays
 from app.services import site
@@ -59,6 +61,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.info("Plays in progress from before the restart: %s", kept)
     online = asyncio.create_task(keep_in_sync())
     notices = asyncio.create_task(watch_notices())
+    messages = asyncio.create_task(chat.listen(send_to))
 
     yield
 
@@ -67,6 +70,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.info("Plays in progress kept for after the restart: %s", kept)
     online.cancel()
     notices.cancel()
+    messages.cancel()
     logger.info("Shutting down py-lazer-server...")
     await close_hub_state_service()
     logger.info("Redis hub state service closed")
