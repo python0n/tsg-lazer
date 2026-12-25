@@ -18,6 +18,7 @@ from typing import Any
 import httpx
 
 from app.services import bancho_data
+from app.services import shared_rooms
 from app.services import spectating
 from app.services.bancho import BanchoUnavailable
 from app.services.rooms import Room
@@ -114,6 +115,11 @@ async def send_to_room(
     deliver: Callable[[int, dict], Awaitable[None]],
 ) -> dict | str:
     """Rooms are known only here, bancho just checks whether the player may write."""
+    if room.shared:  # everybody gets it with the other messages of the room, see `_pass_on`
+        answer = await bancho_data.write(
+            "room_say", user_id=user_id, text=text[:2000], action=action, uuid=uuid[:64],
+        )
+        return answer.get("refused") or message(answer["message"], room.data.channel_id)
     answer = await bancho_data.write(
         "chat_room_message", user_id=user_id, channel_id=room.data.channel_id, text=text[:2000],
         action=action, uuid=uuid[:64],
@@ -147,7 +153,9 @@ def silences(since: int | None) -> list[dict]:
 
 async def listen(deliver: Callable[[int, dict], Awaitable[None]]) -> None:
     """Runs as long as the server does; `deliver` sends a websocket event to a player."""
-    last = 0
+    from app.api.hubs.multiplayer import reload_shared_rooms
+
+    last, boot = 0, None
     while True:
         try:
             response = await bancho_data._get_client().post(
@@ -156,6 +164,9 @@ async def listen(deliver: Callable[[int, dict], Awaitable[None]]) -> None:
             if response.status_code != 200:
                 raise BanchoUnavailable
             answer = response.json()
+            if answer["boot"] != boot:
+                await reload_shared_rooms()
+                boot = answer["boot"]
         except (httpx.HTTPError, BanchoUnavailable):
             await asyncio.sleep(2)  # restarting
             continue
@@ -175,6 +186,22 @@ async def _pass_on(event: dict[str, Any], deliver: Callable[[int, dict], Awaitab
             await spectating.on_event(event, send_to_user)
         else:
             await spectating.set_watchers(event["host"], event["stable_watchers"], send_to_user)
+        return
+    if "room_message" in event:
+        room = shared_rooms.by_number(event["room_message"])
+        if room is None:
+            return
+        new = message(event["message"], room.data.channel_id)
+        room.messages = [*room.messages[-99:], new]
+        for user_id in event["users"]:
+            await deliver(user_id, {
+                "event": "chat.message.new", "data": {"messages": [new], "users": [new["sender"]]},
+            })
+        return
+    if event.keys() & {"room", "room_gone", "room_frame", "room_invite"}:
+        from app.api.hubs.multiplayer import on_shared_room
+
+        await on_shared_room(event)
         return
     if "silenced" in event:
         _silences.append((int(time.time()), event["silenced"]))

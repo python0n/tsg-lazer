@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from dataclasses import field
 
 from fastapi import APIRouter
+from fastapi import HTTPException
 from fastapi import Request
 from fastapi import WebSocket
 from fastapi import WebSocketDisconnect
@@ -30,6 +31,7 @@ from app.protocol.serialization import pack_invocation
 from app.services import bancho_data
 from app.services import maps
 from app.services import rooms
+from app.services import shared_rooms
 from app.services.bancho import BanchoUnavailable
 
 logger = logging.getLogger(__name__)
@@ -73,6 +75,25 @@ async def _send(user_id: int, target: str, arguments: list) -> None:
         connection.put(pack_invocation(target, arguments))
 
 
+async def on_shared_room(event: dict) -> None:
+    """What happened in a room of stable."""
+    if "room" in event:
+        shared_rooms.on_picture(event["room"], _send)
+    elif "room_gone" in event:
+        await shared_rooms.on_gone(event["room_gone"])
+    elif "room_frame" in event:
+        if (room := shared_rooms.by_number(event["room_frame"])) is not None:
+            await room.stable_frame(event)
+    elif "room_invite" in event:
+        await _send(event["user_id"], "Invited", [
+            event["by"], shared_rooms.SHARED + event["room_invite"], event["password"],
+        ])
+
+
+async def reload_shared_rooms() -> None:
+    await shared_rooms.reload(_send)
+
+
 async def _check_map(item: MultiplayerPlaylistItem) -> None:
     """Only maps everybody can get from here."""
     if len(item.required_mods) + len(item.allowed_mods) > MAX_MODS:
@@ -91,6 +112,10 @@ async def _check_map(item: MultiplayerPlaylistItem) -> None:
 
 async def _invite(user_id: int, other_id: int) -> None:
     room = rooms.must_be_in(user_id)
+    if room.shared:
+        async with room.lock:
+            await room.invite(user_id, other_id)
+        return
     if other_id not in _connections:
         raise HubError("This player is not in TSG Lazer right now.")
     if any(row["target_id"] == user_id for row in await bancho_data.blocks(other_id)):
@@ -111,9 +136,19 @@ async def _call(connection: Connection, target: str, args: list) -> list | None:
         wanted = MultiplayerRoom.from_msgpack(args[0])
         for item in wanted.playlist[:rooms.ITEMS_PER_HOST]:
             await _check_map(item)
+        if wanted.settings.shared:
+            if rooms.room_of(user_id) is not None:
+                raise HubError("You are already in a room.")
+            return await shared_rooms.create(user_id, wanted, _send)
         return await rooms.create(user_id, wanted, _send, keep_history=True)
     if target in ("JoinRoom", "JoinRoomWithPassword"):
-        return await rooms.join(user_id, args[0], (args[1] or "") if len(args) > 1 else "")
+        password = (args[1] or "") if len(args) > 1 else ""
+        found = rooms.find(args[0])
+        if found is not None and found.shared and found.ended is None:
+            if rooms.room_of(user_id) is not None:
+                raise HubError("You are already in a room.")
+            return await shared_rooms.join(user_id, found, password, _send)
+        return await rooms.join(user_id, args[0], password)
     if target == "LeaveRoom":
         await rooms.leave(user_id)
         return None
@@ -204,7 +239,7 @@ async def multiplayer_websocket(websocket: WebSocket) -> None:
                 room = await _call(connection, target, args)
             except rooms.RoomError as e:
                 raise HubError(str(e)) from e
-            except BanchoUnavailable as e:
+            except (BanchoUnavailable, HTTPException) as e:
                 raise HubError("TSG does not answer, try again in a moment.") from e
             if room is None:
                 return False

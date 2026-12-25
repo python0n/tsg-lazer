@@ -61,21 +61,29 @@ async def _item(item: MultiplayerPlaylistItem, room_id: int) -> dict:
     }
 
 
+def _host(room: rooms.Room) -> int:
+    if room.data.host is not None:
+        return room.data.host.user_id
+    return room.creator if room.shared else room.seen[0]
+
+
 async def _room(room: rooms.Room, people: dict[int, dict], *, whole: bool = False) -> dict:
     settings, playlist = room.settings, room.data.playlist
     waiting = [i for i in playlist if not i.expired] or playlist
     inside = [u.user_id for u in room.users]
-    shown = inside or room.seen
+    # a room made by a referee may be empty
+    shown = inside or ([] if room.shared else room.seen)
     return {
         "id": room.id,
         "name": settings.name,
-        "host": people.get(room.data.host.user_id if room.data.host else room.seen[0]),
+        "host": people.get(_host(room)),
         "category": "normal",
         "type": MatchType(settings.match_type).name.lower(),
         "status": "idle" if room.data.state in (
             MultiplayerRoomState.OPEN, MultiplayerRoomState.CLOSED,
         ) else "playing",
         "queue_mode": QueueMode(settings.queue_mode).name.lower(),
+        "shared": room.shared,
         "has_password": bool(settings.password),
         "max_participants": settings.max_participants,
         "participant_count": len(shown),
@@ -101,7 +109,7 @@ async def _people(found: list[rooms.Room]) -> dict[int, dict]:
     wanted = set()
     for room in found:
         wanted.update(([u.user_id for u in room.users] or room.seen)[:SHOWN_PLAYERS])
-        wanted.add(room.data.host.user_id if room.data.host else room.seen[0])
+        wanted.add(_host(room))
     return {u["id"]: u for u in await bancho_data.users(sorted(wanted))} if wanted else {}
 
 
@@ -137,7 +145,7 @@ async def get_rooms(
         if mode == "participated":
             found = [r for r in rooms.open_rooms() + found if user.id in r.seen]
         elif mode == "owned":
-            found = [r for r in rooms.open_rooms() + found if r.seen[0] == user.id]
+            found = [r for r in rooms.open_rooms() + found if r.seen and r.seen[0] == user.id]
     found = found[:50]
     people = await _people(found)
     return [await _room(room, people) for room in found]
@@ -192,6 +200,8 @@ async def end_play(
         room.add_score(
             item_id, user.id, saved, [APIMod(m.acronym, m.settings or {}) for m in sent.mods],
         )
+        if room.shared and not saved["passed"]:
+            await room.failed(user.id)
     return saved
 
 

@@ -12,6 +12,7 @@ from dataclasses import field
 from dataclasses import replace
 
 from fastapi import APIRouter
+from fastapi import HTTPException
 from fastapi import Request
 from fastapi import WebSocket
 from fastapi import WebSocketDisconnect
@@ -30,7 +31,9 @@ from app.protocol.models import FrameDataBundle
 from app.protocol.models import SpectatorState
 from app.protocol.models import SpectatorUser
 from app.services import replays
+from app.services import rooms
 from app.services import spectating
+from app.services.bancho import BanchoUnavailable
 from app.services.hub_state import get_hub_state_service
 
 logger = logging.getLogger(__name__)
@@ -185,6 +188,12 @@ async def spectator_websocket(websocket: WebSocket) -> None:
                     [conn.user_id, frame_bundle.to_msgpack()],
                 )
                 spectating.sent_frames(conn.user_id, frame_bundle)
+                room = rooms.room_of(conn.user_id)
+                if room is not None and room.shared:
+                    try:
+                        await room.lazer_frame(conn.user_id, frame_bundle)
+                    except (BanchoUnavailable, HTTPException) as e:
+                        logger.warning("frame for room %s: %r", room.id, e)
 
             elif target in ("EndPlaySession", "EndPlaySessionV2"):
                 if target.endswith("V2"):

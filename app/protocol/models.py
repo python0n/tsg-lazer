@@ -507,6 +507,8 @@ class MultiplayerRoomSettings:
     auto_start_duration: timedelta = field(default_factory=lambda: timedelta(0))
     auto_skip: bool = False
     max_participants: int | None = None
+    # only in the client of TSG: a room which players of stable can join
+    shared: bool = False
 
     def to_msgpack(self) -> list:
         """Serialize to MessagePack array format."""
@@ -522,6 +524,7 @@ class MultiplayerRoomSettings:
             duration_ticks,  # Key 5 - TimeSpan as ticks
             self.auto_skip,  # Key 6
             self.max_participants,  # Key 7
+            self.shared,  # Key 8
         ]
 
     @classmethod
@@ -540,6 +543,7 @@ class MultiplayerRoomSettings:
                 auto_start_duration=duration,
                 auto_skip=data[6] if len(data) > 6 else False,
                 max_participants=data[7] if len(data) > 7 else None,
+                shared=bool(data[8]) if len(data) > 8 else False,
             )
         # Handle dict format
         duration_val = data.get("autoStartDuration") or data.get("auto_start_duration") or 0

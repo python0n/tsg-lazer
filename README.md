@@ -44,8 +44,9 @@ TSG Lazer  --->  tsg-lazer (FastAPI)  --->  bancho.py-ex  --->  MySQL, Redis
 ### Live
 - Chat: channels and messages are in bancho, which tells the gateway at once what is new.
 - Spectating works between both clients: frames are translated from one format to the other.
-- Multiplayer rooms (`app/services/rooms.py`) are only for lazer and live in memory. Plays from them are saved like any
-  other.
+- Multiplayer rooms are of two kinds. Shared ones (`app/services/shared_rooms.py`) are matches of bancho: players of
+  stable and lazer sit in them together, and bancho decides about everything. The others (`app/services/rooms.py`) are
+  only for lazer and live in memory, with everything lazer has. Plays from both are saved like any other.
 
 ## Running
 

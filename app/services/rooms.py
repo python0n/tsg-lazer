@@ -1,6 +1,6 @@
 """Multiplayer rooms: who is in them, what is played and when everybody starts.
 
-Rooms live only in memory. They are for lazer alone, stable has its own multiplayer in bancho.
+Rooms live only in memory. These are for lazer alone, rooms of stable are in `shared_rooms`.
 Every change of a room happens under its lock and is sent to everybody inside right away, in
 the same order for all of them.
 """
@@ -19,6 +19,7 @@ from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 from typing import Any
+from typing import ClassVar
 
 from app.protocol.enums import DownloadState
 from app.protocol.enums import MatchType
@@ -81,6 +82,8 @@ class Countdown:
 class Room:
     data: MultiplayerRoom
     send: Send
+    # run by bancho, with players of stable, see `shared_rooms`
+    shared: ClassVar[bool] = False
     created: datetime = field(default_factory=lambda: datetime.now(UTC))
     ended: datetime | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -188,6 +191,16 @@ class Room:
         self.countdowns.clear()
         self.note("close")
 
+    async def let_go(self, user_id: int) -> None:
+        await self.remove(user_id)
+
+    async def kick_out(self, user_id: int, other_id: int) -> None:
+        self.only_host(user_id)
+        if other_id == user_id:
+            raise RoomError("You can't kick yourself.")
+        await self.remove(other_id, kicked=True)
+        _where.pop(other_id, None)
+
     async def _place(self, user_id: int) -> None:
         if self.slots is not None and user_id not in self.slots and None in self.slots:
             self.slots[self.slots.index(None)] = user_id
@@ -236,7 +249,7 @@ class Room:
         if wanted.max_participants and len(self.users) > wanted.max_participants:
             raise RoomError("There are more players in the room than that.")
         before = self.settings
-        wanted.playlist_item_id = before.playlist_item_id
+        wanted.playlist_item_id, wanted.shared = before.playlist_item_id, False
         self.data.settings = wanted
         if wanted.name != before.name:
             self.note("name", name=wanted.name)
@@ -720,7 +733,8 @@ def find(room_id: int) -> Room | None:
 
 
 def open_rooms() -> list[Room]:
-    return sorted(_rooms.values(), key=lambda r: r.id, reverse=True)
+    # a shared room without a map has nothing to show yet
+    return sorted((r for r in _rooms.values() if r.data.playlist), key=lambda r: r.id, reverse=True)
 
 
 def ended_rooms() -> list[Room]:
@@ -776,21 +790,19 @@ async def leave(user_id: int) -> None:
     room = _where.pop(user_id, None)
     if room is not None:
         async with room.lock:
-            await room.remove(user_id)
+            await room.let_go(user_id)
         _forget_if_empty(room)
 
 
 async def kick(user_id: int, other_id: int) -> None:
     room = must_be_in(user_id)
     async with room.lock:
-        room.only_host(user_id)
-        if other_id == user_id:
-            raise RoomError("You can't kick yourself.")
-        await room.remove(other_id, kicked=True)
-        _where.pop(other_id, None)
+        await room.kick_out(user_id, other_id)
 
 
 def _forget_if_empty(room: Room) -> None:
+    if room.shared and room.ended is None:
+        return  # bancho says when it is over
     if room.users or _rooms.pop(room.id, None) is None:
         return
     if room.scores:

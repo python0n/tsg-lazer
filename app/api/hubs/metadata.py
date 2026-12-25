@@ -31,6 +31,7 @@ from app.protocol.models import BeatmapUpdates
 from app.protocol.models import UserActivity
 from app.protocol.models import UserPresence
 from app.services import bancho_data
+from app.services import rooms
 from app.services import spectating
 from app.services.bancho import BanchoUnavailable
 from app.services.hub_state import get_hub_state_service
@@ -181,6 +182,8 @@ def _watched_in_stable(user_id: int) -> int:
 
     conn = spectator.connections.get(spectator.user_connections.get(user_id, ""))
     watched = conn.watching_users if conn is not None else set()
+    if rooms.room_of(user_id) is not None:
+        return 0  # the leaderboard of a match; how they play comes with the room
     return next((other for other in sorted(watched) if other in elsewhere), 0)
 
 
