@@ -31,6 +31,8 @@ from app.protocol.models import MultiplayerPlaylistItem as Item
 from app.protocol.models import MultiplayerRoom
 from app.protocol.models import MultiplayerRoomSettings as Settings
 from app.protocol.models import MultiplayerRoomUser as RoomUser
+from app.services.match_history import History
+from app.usecases.performance import mods_to_bitmask
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +92,9 @@ class Room:
     scores: dict[int, dict[int, dict]] = field(default_factory=dict)
     seen: list[int] = field(default_factory=list)  # everybody who was here
     messages: list[dict] = field(default_factory=list)
+    history: History | None = None
+    # who plays now and in which team, as in stable: 0 none, 1 blue, 2 red
+    playing: dict[int, int] = field(default_factory=dict)
 
     # --- small helpers ---
 
@@ -133,6 +138,10 @@ class Room:
         for user_id in [u.user_id for u in self.users] if only is None else only:
             await self.send(user_id, target, list(arguments))
 
+    def note(self, kind: str, **payload: Any) -> None:
+        if self.history is not None:
+            self.history.put(kind, **payload)
+
     # --- players ---
 
     async def add(self, user_id: int) -> None:
@@ -140,6 +149,7 @@ class Room:
         user.match_state = self._new_match_state()
         await self.tell("UserJoined", user)
         self.users.append(user)
+        self.note("event", type="join", user_id=user_id)
         if user_id not in self.seen:
             self.seen.append(user_id)
         if self.data.host is None:
@@ -153,16 +163,19 @@ class Room:
             else [u.user_id for u in self.users if u.user_id != user_id]
         ))
         self.users.remove(user)
+        self.note("event", type="leave", user_id=user_id)
         self.votes.discard(user_id)
         if self.slots and user_id in self.slots:
             self.slots[self.slots.index(user_id)] = None
             await self.tell("MatchRoomStateChanged", self.match_state())
         if not self.users:
             self.data.host = None
+            self._note_end()
             self.close()
             return
         if self.is_host(user_id):
             self.data.host = self.users[0]
+            self.note("event", type="host_change", user_id=self.data.host.user_id)
             await self.tell("HostChanged", self.data.host.user_id)
         await self._advance()
 
@@ -173,6 +186,7 @@ class Room:
             if countdown.task is not None:
                 countdown.task.cancel()
         self.countdowns.clear()
+        self.note("close")
 
     async def _place(self, user_id: int) -> None:
         if self.slots is not None and user_id not in self.slots and None in self.slots:
@@ -195,6 +209,7 @@ class Room:
     async def give_host(self, user_id: int, to: int) -> None:
         self.only_host(user_id)
         self.data.host = self.user(to)
+        self.note("event", type="host_change", user_id=to)
         await self.tell("HostChanged", to)
 
     # --- settings and teams ---
@@ -223,6 +238,8 @@ class Room:
         before = self.settings
         wanted.playlist_item_id = before.playlist_item_id
         self.data.settings = wanted
+        if wanted.name != before.name:
+            self.note("name", name=wanted.name)
         if wanted.max_participants != before.max_participants:
             self._new_slots()
             if wanted.match_type == before.match_type:
@@ -404,8 +421,31 @@ class Room:
         if not started:
             await self._set_room_state(RoomState.OPEN)
             return
+        self._note_start(started)
         await self._set_room_state(RoomState.PLAYING)
         await self.tell("GameplayStarted", only=started)
+
+    def _note_start(self, started: list[int]) -> None:
+        teams = self.settings.match_type == MatchType.TEAM_VERSUS
+        self.playing = {
+            user_id: 2 - self.user(user_id).match_state[1][0] if teams else 0 for user_id in started
+        }
+        item = self.current
+        self.note(
+            "game", map_id=item.beatmap_id, md5=item.beatmap_checksum, mode=item.ruleset_id,
+            mods=mods_to_bitmask([{"acronym": m.acronym} for m in item.required_mods]),
+            team_type=2 if teams else 0,
+        )
+
+    def _note_end(self) -> None:
+        """Those who left before the end have no score, as in stable."""
+        if self.data.state != RoomState.PLAYING:
+            return
+        scores = self.scores.get(self.current.id, {})
+        self.note("game_end", scores=[
+            {"user_id": user_id, "score_id": scores[user_id]["id"], "team": team}
+            for user_id, team in self.playing.items() if user_id in scores
+        ])
 
     async def _advance(self) -> None:
         """After a player changed: whether everybody has loaded or finished."""
@@ -421,6 +461,7 @@ class Room:
             if State.PLAYING in states:
                 await self._check_votes()
                 return
+            self._note_end()
             finished = [u for u in self.users if u.state == State.FINISHED_PLAY]
             for user in finished:
                 await self._set_state(user, State.RESULTS)
@@ -438,6 +479,7 @@ class Room:
             if user.state in IN_GAMEPLAY:
                 await self._set_state(user, State.IDLE)
         await self.tell("GameplayAborted", ABORTED_BY_HOST)
+        self._note_end()
         await self._set_room_state(RoomState.OPEN)
 
     async def abort_gameplay(self, user_id: int) -> None:
@@ -685,7 +727,9 @@ def ended_rooms() -> list[Room]:
     return list(reversed(_ended))
 
 
-async def create(user_id: int, wanted: MultiplayerRoom, send: Send) -> list:
+async def create(
+    user_id: int, wanted: MultiplayerRoom, send: Send, *, keep_history: bool = False,
+) -> list:
     if user_id in _where:
         raise RoomError("You are already in a room.")
     check_settings(wanted.settings)
@@ -700,6 +744,8 @@ async def create(user_id: int, wanted: MultiplayerRoom, send: Send) -> list:
         item.expired, item.played_at = False, None
         room.data.playlist.append(item)
     room.settings.playlist_item_id = room.data.playlist[0].id
+    if keep_history:
+        room.history = History(user_id, room.settings.name)
     room._new_slots()
     _rooms[number] = room
     _where[user_id] = room

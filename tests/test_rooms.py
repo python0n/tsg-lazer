@@ -194,3 +194,42 @@ async def test_countdown(games, monkeypatch):
     assert games.of(2, "GameplayAborted") == [[0]]
     await rooms.leave(1)
     await rooms.leave(2)
+
+
+async def test_history(games, monkeypatch):
+    import asyncio
+
+    from app.services import bancho_data
+    from app.services.bancho import BanchoUnavailable
+    from app.services import match_history
+
+    sent, broken = [], [True]
+
+    async def write(path, **payload):
+        if broken:
+            broken.pop()
+            raise BanchoUnavailable
+        sent.append((path, payload))
+        return {"match_id": 7, "game_id": 70 + len(sent)}
+
+    monkeypatch.setattr(bancho_data, "write", write)
+    monkeypatch.setattr(match_history, "PAUSES", (0.001,))
+    await rooms.create(1, _wanted(match_type=MatchType.TEAM_VERSUS), games.send, keep_history=True)
+    room = rooms.room_of(1)
+    await rooms.join(2, room.id, "")
+    await _play(room, 1, 2, finish=False)
+    for player in (1, 2):
+        room.add_score(room.current.id, player, {"id": 100 + player}, [])
+        await _change(player, State.FINISHED_PLAY)
+    await rooms.leave(1)
+    await rooms.leave(2)
+    await asyncio.wait_for(room.history._task, 2)
+    assert [p for p, _ in sent] == [
+        "match_open", "match_event", "match_event", "match_game", "match_game_end",
+        "match_event", "match_event", "match_event", "match_close",
+    ]
+    game, end = sent[3][1], sent[4][1]
+    assert (game["match_id"], game["map_id"], game["team_type"]) == (7, 75, 2)
+    assert end == {"game_id": 74, "scores": [
+        {"user_id": 1, "score_id": 101, "team": 2}, {"user_id": 2, "score_id": 102, "team": 1},
+    ]}

@@ -111,7 +111,7 @@ async def _call(connection: Connection, target: str, args: list) -> list | None:
         wanted = MultiplayerRoom.from_msgpack(args[0])
         for item in wanted.playlist[:rooms.ITEMS_PER_HOST]:
             await _check_map(item)
-        return await rooms.create(user_id, wanted, _send)
+        return await rooms.create(user_id, wanted, _send, keep_history=True)
     if target in ("JoinRoom", "JoinRoomWithPassword"):
         return await rooms.join(user_id, args[0], (args[1] or "") if len(args) > 1 else "")
     if target == "LeaveRoom":

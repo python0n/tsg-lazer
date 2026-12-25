@@ -117,6 +117,7 @@ async def send_to_room(
     answer = await bancho_data.write(
         "chat_room_message", user_id=user_id, channel_id=room.data.channel_id, text=text[:2000],
         action=action, uuid=uuid[:64],
+        match_id=room.history.match_id if room.history else None,
     )
     if "refused" in answer:
         return answer["refused"]
