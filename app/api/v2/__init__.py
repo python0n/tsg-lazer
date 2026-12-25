@@ -17,6 +17,7 @@ from app.api.v2 import scores
 from app.api.v2 import server
 from app.api.v2 import site
 from app.api.v2 import tags
+from app.api.v2 import training
 from app.api.v2 import users
 
 router = APIRouter(prefix="/api/v2")
@@ -39,3 +40,4 @@ router.include_router(friends.router, tags=["Friends"])
 router.include_router(blocks.router, tags=["Blocks"])
 router.include_router(tags.router, tags=["Tags"])
 router.include_router(feedback.router, tags=["Feedback"])
+router.include_router(training.router, tags=["Training"])

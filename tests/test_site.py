@@ -229,6 +229,24 @@ async def test_what_players_send_in(client, fake_data):
     assert (await client.post("/api/v2/client-errors", json={"type": "E"})).status_code == 401
 
 
+async def test_training_center(client, fake_data):
+    play = {"replay": "0" * 32, "map_md5": "1" * 32, "played_at": 1_790_000_000, "score": 5, "max_combo": 3, "misses": 0, "data": ";;;;;;;;"}
+    assert (await client.post("/api/v2/tsg/training/plays", json={"plays": [play]})).status_code == 401
+    headers = await _login(client)
+    assert (await client.post("/api/v2/tsg/training/plays", json={"plays": [play]}, headers=headers)).status_code == 200
+    path, sent = fake_data[-1]
+    # always the player of the token, whatever is sent
+    assert path == "training_import" and sent["user_id"] == 3 and sent["plays"] == [play]
+    for wrong in ({**play, "replay": "x"}, {**play, "data": "1" * 3000}):
+        assert (await client.post("/api/v2/tsg/training/plays", json={"plays": [wrong]}, headers=headers)).status_code == 422
+    assert (await client.post("/api/v2/tsg/training/plays", json={"plays": [play] * 201}, headers=headers)).status_code == 422
+    assert (await client.get("/api/v2/tsg/training?ask=true", headers=headers)).status_code == 200
+    assert fake_data[-1] == ("training_profile", {"user_id": 3, "ask": True})
+    assert (await client.get("/api/v2/tsg/training/plays", headers=headers)).status_code == 200
+    assert (await client.delete("/api/v2/tsg/training/plays", headers=headers)).status_code == 204
+    assert fake_data[-1] == ("training_clear", {"user_id": 3})
+
+
 async def test_same_error_is_one_error(client, fake_data):
     headers = await _login(client)
     stack = "System.E: a {}\n   at osu.A.b(Int32 c) in C:\\x\\A.cs:line {}\n   at osu.C.<>c__DisplayClass{}_0.<d>b__1()"

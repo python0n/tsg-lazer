@@ -1,0 +1,52 @@
+"""The training center: numbers from replays on the disk of the player, and their profile."""
+
+from fastapi import APIRouter
+from fastapi import status
+from pydantic import BaseModel
+from pydantic import Field
+
+from app.api.deps import CurrentUser
+from app.services import bancho_data
+
+router = APIRouter()
+
+MD5 = r"^[0-9a-f]{32}$"
+INT = 2_147_483_647
+
+
+class Play(BaseModel):
+    replay: str = Field(pattern=MD5)
+    map_md5: str = Field(pattern=MD5)
+    played_at: int
+    score: int = Field(ge=-INT, le=INT)
+    max_combo: int = Field(ge=0, le=65_535)
+    misses: int = Field(ge=0, le=65_535)
+    data: str | None = Field(None, max_length=2000)
+
+
+class Plays(BaseModel):
+    plays: list[Play] = Field(max_length=200)
+
+
+@router.get("/tsg/training")
+async def training_profile(user: CurrentUser, ask: bool = False) -> dict:
+    """What the website says about the player. `ask` has it worked out again."""
+    return await bancho_data.write("training_profile", user_id=user.id, ask=ask)
+
+
+@router.get("/tsg/training/plays")
+async def known_plays(user: CurrentUser) -> dict:
+    """Beginnings of the hashes of replays which do not have to be sent again."""
+    return await bancho_data.write("training_known", user_id=user.id)
+
+
+@router.post("/tsg/training/plays")
+async def import_plays(user: CurrentUser, sent: Plays) -> dict:
+    return await bancho_data.write(
+        "training_import", user_id=user.id, plays=[play.model_dump() for play in sent.plays],
+    )
+
+
+@router.delete("/tsg/training/plays", status_code=status.HTTP_204_NO_CONTENT)
+async def forget_plays(user: CurrentUser) -> None:
+    await bancho_data.write("training_clear", user_id=user.id)
