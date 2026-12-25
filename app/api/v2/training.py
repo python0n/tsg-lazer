@@ -1,6 +1,9 @@
 """The training center: numbers from replays on the disk of the player, and their profile."""
 
+from typing import Literal
+
 from fastapi import APIRouter
+from fastapi import Query
 from fastapi import status
 from pydantic import BaseModel
 from pydantic import Field
@@ -55,6 +58,24 @@ class Playcounts(BaseModel):
 async def save_playcounts(user: CurrentUser, sent: Playcounts) -> None:
     """How much the player played on the official server, by months such as 2026-12."""
     await bancho_data.write("training_playcounts", user_id=user.id, plays=sent.plays)
+
+
+@router.get("/tsg/training/plan")
+async def plan(
+    user: CurrentUser, harder: int = Query(0, ge=-10, le=10), seed: int = Query(0, ge=0, le=1_000_000),
+) -> dict:
+    """Exercises for today with maps for them."""
+    return await bancho_data.write("training_plan", user_id=user.id, harder=harder, seed=seed)
+
+
+class Tick(BaseModel):
+    task: Literal["reach", "small", "stay", "streams"]
+    done: bool
+
+
+@router.post("/tsg/training/plan", status_code=status.HTTP_204_NO_CONTENT)
+async def tick(user: CurrentUser, sent: Tick) -> None:
+    await bancho_data.write("training_tick", user_id=user.id, task=sent.task, done=sent.done)
 
 
 @router.delete("/tsg/training/plays", status_code=status.HTTP_204_NO_CONTENT)

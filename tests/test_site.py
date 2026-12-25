@@ -246,6 +246,15 @@ async def test_training_center(client, fake_data):
     assert (await client.delete("/api/v2/tsg/training/plays", headers=headers)).status_code == 204
     assert fake_data[-1] == ("training_clear", {"user_id": 3})
     r = await client.put("/api/v2/tsg/training/playcounts", json={"plays": {"2024-02": 300}}, headers=headers)
+    assert r.status_code == 204
+    assert (await client.get("/api/v2/tsg/training/plan?harder=-2&seed=7", headers=headers)).status_code == 200
+    assert fake_data[-1] == ("training_plan", {"user_id": 3, "harder": -2, "seed": 7})
+    assert (await client.get("/api/v2/tsg/training/plan?harder=50", headers=headers)).status_code == 422
+    r = await client.post("/api/v2/tsg/training/plan", json={"task": "stay", "done": True}, headers=headers)
+    assert r.status_code == 204 and fake_data[-1] == ("training_tick", {"user_id": 3, "task": "stay", "done": True})
+    r = await client.post("/api/v2/tsg/training/plan", json={"task": "all", "done": True}, headers=headers)
+    assert r.status_code == 422
+    r = await client.put("/api/v2/tsg/training/playcounts", json={"plays": {"2024-02": 300}}, headers=headers)
     assert r.status_code == 204 and fake_data[-1] == ("training_playcounts", {"user_id": 3, "plays": {"2024-02": 300}})
 
 
