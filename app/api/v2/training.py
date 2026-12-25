@@ -47,6 +47,16 @@ async def import_plays(user: CurrentUser, sent: Plays) -> dict:
     )
 
 
+class Playcounts(BaseModel):
+    plays: dict[str, int] = Field(max_length=400)
+
+
+@router.put("/tsg/training/playcounts", status_code=status.HTTP_204_NO_CONTENT)
+async def save_playcounts(user: CurrentUser, sent: Playcounts) -> None:
+    """How much the player played on the official server, by months such as 2026-12."""
+    await bancho_data.write("training_playcounts", user_id=user.id, plays=sent.plays)
+
+
 @router.delete("/tsg/training/plays", status_code=status.HTTP_204_NO_CONTENT)
 async def forget_plays(user: CurrentUser) -> None:
     await bancho_data.write("training_clear", user_id=user.id)

@@ -245,6 +245,8 @@ async def test_training_center(client, fake_data):
     assert (await client.get("/api/v2/tsg/training/plays", headers=headers)).status_code == 200
     assert (await client.delete("/api/v2/tsg/training/plays", headers=headers)).status_code == 204
     assert fake_data[-1] == ("training_clear", {"user_id": 3})
+    r = await client.put("/api/v2/tsg/training/playcounts", json={"plays": {"2024-02": 300}}, headers=headers)
+    assert r.status_code == 204 and fake_data[-1] == ("training_playcounts", {"user_id": 3, "plays": {"2024-02": 300}})
 
 
 async def test_same_error_is_one_error(client, fake_data):
