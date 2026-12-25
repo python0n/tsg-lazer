@@ -37,6 +37,7 @@ router = APIRouter()
 
 WAITING_MESSAGES = 2000  # a game which does not read any more is disconnected
 INVITE_PAUSE = 10.0
+MAX_MODS = 100  # the game has fewer
 
 
 @dataclass(eq=False)
@@ -74,6 +75,8 @@ async def _send(user_id: int, target: str, arguments: list) -> None:
 
 async def _check_map(item: MultiplayerPlaylistItem) -> None:
     """Only maps everybody can get from here."""
+    if len(item.required_mods) + len(item.allowed_mods) > MAX_MODS:
+        raise HubError("There are too many mods.")
     if any(m.acronym in bancho_data.CHEAT_MODS for m in item.required_mods + item.allowed_mods):
         raise HubError("TSG!cheat mods can't be used in multiplayer.")
     if item.ruleset_id not in range(4):
@@ -139,7 +142,7 @@ async def _call(connection: Connection, target: str, args: list) -> list | None:
             case "ChangeUserStyle":
                 await room.change_style(user_id, args[0], args[1])
             case "ChangeUserMods":
-                chosen = APIMod.from_list(args[0] or [])
+                chosen = APIMod.from_list((args[0] or [])[:MAX_MODS])
                 if any(m.acronym in bancho_data.CHEAT_MODS for m in chosen):
                     raise HubError("TSG!cheat mods can't be used in multiplayer.")
                 await room.change_mods(user_id, chosen)
