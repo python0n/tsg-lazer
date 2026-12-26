@@ -6,6 +6,7 @@ import time
 import pytest
 
 from app.services import bancho_data
+from app.services import maps
 from app.services.tilt import live
 from app.services.tilt import robot
 from app.services.tilt import rules
@@ -139,6 +140,11 @@ def duels(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(bancho_data, "write", write)
     monkeypatch.setattr(live, "program_id", lambda: 9)
+
+    async def there(set_id: int) -> bool:
+        return True
+
+    monkeypatch.setattr(maps, "can_be_downloaded", there)
     for kept in (live._duels, live._of_user, live._waiting):
         kept.clear()
     return saved
@@ -222,6 +228,35 @@ async def test_with_the_program(duels):
     assert len(sent["offered"]) == (3 if sent["winner_id"] == 3 else 0)
     live.close(3)
     assert (await live.state(3))["status"] == "none"
+
+
+async def test_maps_which_were_taken_down_are_left_out(duels, monkeypatch):
+    asked: list = []
+
+    async def there(set_id: int) -> bool:
+        asked.append(set_id)
+        return len(asked) > 2
+
+    monkeypatch.setattr(maps, "can_be_downloaded", there)
+    live.program_is_here(1.1, [5])
+    await live.join(3, "A", program=True)
+    duel = live.duel_of(3)
+    while duel.duel["phase"] != "play":
+        await play_one(duel)
+    assert asked == [100, 101, 102] and duel.duel["playing"]["beatmap"]["set_id"] == 102
+    live.close(3)
+
+
+async def test_what_the_mirror_says(monkeypatch):
+    answers = {1: {"availability": {"download_disabled": True}}, 2: {"availability": {"download_disabled": False}}, 3: None}
+
+    async def mirror(url: str, **params):
+        return answers[int(url.split("/")[-2])]
+
+    monkeypatch.setattr(maps, "_mirror", mirror)
+    maps._taken_down.clear()
+    assert [await maps.can_be_downloaded(i) for i in (1, 2, 3, maps.BSS_SET_ID_MIN)] == [False, True, True, True]
+    assert maps._taken_down == {1: True, 2: False}  # no answer is asked for again
 
 
 async def test_the_program_plays_like_the_player(duels):

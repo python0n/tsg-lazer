@@ -19,6 +19,7 @@ from app.services.bancho import BanchoUnavailable
 logger = logging.getLogger(__name__)
 
 MIRRORS = ("https://osu.direct/api/v2", "https://catboy.best/api/v2")
+AVAILABILITY = "https://osu.direct/api/s"
 HEADERS = {"User-Agent": "tsg-lazer"}
 CACHE_TTL = 600.0
 CACHE_MAX = 2000
@@ -35,6 +36,7 @@ _SEARCH_SORT = {
 
 _client: httpx.AsyncClient | None = None
 _sets: dict[int, tuple[float, dict | None]] = {}
+_taken_down: dict[int, bool] = {}
 
 
 async def close() -> None:
@@ -44,13 +46,13 @@ async def close() -> None:
         _client = None
 
 
-async def _mirror(url: str, **params: Any) -> Any:
+async def _mirror(url: str, *, patience: float = 6.0, **params: Any) -> Any:
     """JSON from a mirror, None when it does not have it or does not answer."""
     global _client
     if _client is None:
         _client = httpx.AsyncClient(headers=HEADERS, timeout=6.0)
     try:
-        response = await _client.get(url, params=params)
+        response = await _client.get(url, params=params, timeout=patience)
         return response.json() if response.status_code == 200 else None
     except (httpx.HTTPError, ValueError) as e:
         logger.warning("mirror %s failed: %r", url, e)
@@ -118,6 +120,21 @@ async def _described_set(set_id: int) -> dict | None:
         _sets.clear()
     _sets[set_id] = (time.monotonic() + CACHE_TTL, found)
     return found
+
+
+async def can_be_downloaded(set_id: int) -> bool:
+    """False only when the mirror says that the set was taken down; without an answer it counts as available."""
+    if set_id >= BSS_SET_ID_MIN:
+        return True
+    cached = _taken_down.get(set_id)
+    if cached is None:
+        answer = await _mirror(f"{AVAILABILITY}/{set_id}/availability", patience=2.5)
+        if not isinstance(answer, dict):
+            return True
+        if len(_taken_down) >= CACHE_MAX:
+            _taken_down.clear()
+        cached = _taken_down[set_id] = bool((answer.get("availability") or {}).get("download_disabled"))
+    return not cached
 
 
 async def _map_info(**params: Any) -> dict | None:

@@ -23,6 +23,7 @@ from typing import Any
 
 from app.core.config import get_settings
 from app.services import bancho_data
+from app.services import maps
 from app.services.replays import MAIN_RESULTS
 from app.services.tilt import robot
 from app.services.tilt.rules import BASIC
@@ -259,7 +260,11 @@ async def _after_move(live: Live, *, extra: float = 0.0) -> None:
             stars = stars_for(playing["power"], live.levels[playing["seat"]])
             by_program = duel["players"][playing["seat"]].get("program")
             only = {"only_maps": _program["maps"]} if by_program else {}
-            row = (await bancho_data.write("duel_map", stars=stars, without_sets=live.sets[-200:], **only))["map"]
+            for _ in range(3):
+                row = (await bancho_data.write("duel_map", stars=stars, without_sets=live.sets[-200:], **only))["map"]
+                if row is None or await maps.can_be_downloaded(row["set_id"]):
+                    break
+                live.sets.append(row["set_id"])  # taken down, so nobody could play it
         except bancho_data.BanchoUnavailable:
             logger.error("no map for duel %s, bancho is not there", live.id)
         if row is None:
