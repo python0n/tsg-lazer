@@ -18,7 +18,7 @@ Duel = dict[str, Any]
 CHALLENGER, BOSS = 0, 1
 LIMIT = 40
 # what the boss of tsgsama can take, by how far the player got with her
-STORY_LIMITS = (32, 40, 48, 58)
+STORY_LIMITS = (30, 35, 40, 45)
 WINS_FOR_LEVEL = 3
 
 POWERS = (1, 2, 3, 4, 5, 6, 7)
