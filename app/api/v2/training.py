@@ -1,8 +1,10 @@
 """The training center: numbers from replays on the disk of the player, and their profile."""
 
+from typing import Annotated
 from typing import Literal
 
 from fastapi import APIRouter
+from fastapi import HTTPException
 from fastapi import Query
 from fastapi import status
 from pydantic import BaseModel
@@ -66,6 +68,24 @@ async def plan(
 ) -> dict:
     """Exercises for today with maps for them."""
     return await bancho_data.write("training_plan", user_id=user.id, harder=harder, seed=seed)
+
+
+Skill = Literal[
+    "jumps", "flow", "control", "streams", "speed", "bursts", "finger", "alt", "tech", "precision", "reading",
+]
+
+
+@router.get("/tsg/training/practice")
+async def practice(
+    user: CurrentUser, skill: Skill | None = None, mods: Annotated[list[Literal["EZ", "HD", "HR", "DT"]], Query()] = [],
+    harder: int = Query(0, ge=-20, le=20), seed: int = Query(0, ge=0, le=1_000_000),
+) -> dict:
+    """Levels of the player in every skill with these mods, and maps for the chosen one."""
+    if {"EZ", "HR"} <= set(mods):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY)
+    return await bancho_data.write(
+        "training_practice", user_id=user.id, skill=skill, mods=list(dict.fromkeys(mods)), harder=harder, seed=seed,
+    )
 
 
 class Tick(BaseModel):

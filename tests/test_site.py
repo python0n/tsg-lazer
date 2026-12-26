@@ -242,6 +242,13 @@ async def test_training_center(client, fake_data):
     assert (await client.post("/api/v2/tsg/training/plays", json={"plays": [play] * 201}, headers=headers)).status_code == 422
     assert (await client.get("/api/v2/tsg/training?ask=true", headers=headers)).status_code == 200
     assert fake_data[-1] == ("training_profile", {"user_id": 3, "ask": True})
+    practice = "/api/v2/tsg/training/practice"
+    assert (await client.get(f"{practice}?skill=speed&mods=HD&mods=DT&harder=2", headers=headers)).status_code == 200
+    assert fake_data[-1] == (
+        "training_practice", {"user_id": 3, "skill": "speed", "mods": ["HD", "DT"], "harder": 2, "seed": 0},
+    )
+    for wrong in ("skill=cooking", "mods=RX", "mods=EZ&mods=HR"):
+        assert (await client.get(f"{practice}?{wrong}", headers=headers)).status_code == 422
     assert (await client.get("/api/v2/tsg/training/plays", headers=headers)).status_code == 200
     assert (await client.delete("/api/v2/tsg/training/plays", headers=headers)).status_code == 204
     assert fake_data[-1] == ("training_clear", {"user_id": 3})
