@@ -3,6 +3,7 @@
 from typing import Literal
 
 from fastapi import APIRouter
+from fastapi import Depends
 from fastapi import HTTPException
 from fastapi import Query
 from fastapi import status
@@ -50,7 +51,7 @@ async def join(user: ActiveUser, sent: Join) -> dict:
 
 
 class Move(BaseModel):
-    action: Literal["announce", "accept", "change_rule", "change_maps", "lock_in", "card", "pick", "leave"]
+    action: Literal["announce", "accept", "change_rule", "change_maps", "lock_in", "card", "pick", "give_up", "leave"]
     index: int = Field(0, ge=0, le=10)
     target: int | None = Field(None, ge=0, le=10)
     name: str = Field("", max_length=20)
@@ -94,8 +95,25 @@ async def take_ghost(user: ActiveUser, sent: Ghost) -> dict:
     return await bancho_data.write("duel_ghost", user_id=user.id, ghost=sent.ghost)
 
 
-@router.post("/tsg/duel/here", status_code=status.HTTP_204_NO_CONTENT)
-async def program_is_here(user: ActiveUser) -> None:
+class Here(BaseModel):
+    level: float = Field(ge=0, le=15)
+    maps: list[int] = Field(max_length=10_000)
+
+
+def _only_program(user: ActiveUser) -> None:
     if user.id != live.program_id():
         raise HTTPException(status.HTTP_403_FORBIDDEN)
-    live.program_is_here()
+
+
+@router.post("/tsg/duel/here", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(_only_program)])
+async def program_is_here(sent: Here) -> None:
+    live.program_is_here(sent.level, sent.maps)
+
+
+class Grade(BaseModel):
+    missed: float = Field(ge=0, le=1)
+
+
+@router.post("/tsg/duel/grade", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(_only_program)])
+async def program_grade(sent: Grade) -> None:
+    live.program_grade(sent.missed)

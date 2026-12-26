@@ -64,6 +64,7 @@ class Live:
     emotes: list[dict[str, Any] | None] = field(default_factory=lambda: [None, None])
     saved_id: int | None = None
     ended: float | None = None
+    grade: float | None = None  # of the map the program is playing
     revision: int = 1
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     changed: asyncio.Event = field(default_factory=asyncio.Event)
@@ -87,6 +88,7 @@ _of_user: dict[int, int] = {}
 _waiting: dict[int, dict[str, Any]] = {}
 _waiting_changed = asyncio.Event()
 _program_seen = 0.0
+_program: dict[str, Any] = {"level": 1.0, "maps": []}
 _numbers = {"duel": int(time.time()), "revision": int(time.time() * 1000)}
 
 
@@ -117,10 +119,21 @@ def program_id() -> int:
     return get_settings().duel_program_id
 
 
-def program_is_here() -> None:
-    """The program says from time to time that it can play."""
+def program_is_here(level: float, maps: list[int]) -> None:
+    """The program says from time to time that it can play, and what it can play."""
     global _program_seen
     _program_seen = time.monotonic()
+    _program.update(level=level, maps=maps)
+
+
+def program_grade(missed: float) -> None:
+    """How the program did for itself, as the part of notes a person would have missed.
+
+    It is a beginner which misses most of the notes, so plain numbers would make every duel the same.
+    """
+    live = duel_of(program_id())
+    if live is not None and live.duel["phase"] == "play" and live.duel["turn"] == BOSS:
+        live.grade = missed
 
 
 def program_state() -> str:
@@ -164,16 +177,13 @@ async def _start_story(user_id: int, name: str) -> None:
         [{"id": user_id, "name": name}, {"id": program_id(), "name": "tsgsama", "program": True}], [0.0, 0.0], None,
     )
     try:
-        player, program = await asyncio.gather(
-            bancho_data.write("duel_player", user_id=user_id),
-            bancho_data.write("duel_player", user_id=program_id()),
-        )
+        player = await bancho_data.write("duel_player", user_id=user_id)
     except BaseException:
         _forget(live)
         raise
     story = player["story"]
     level = _story_level(story)
-    live.levels = [player["level"], program["level"]]
+    live.levels = [player["level"], _program["level"]]
     live.story = {**story, "level": level}
     challenger, boss = live.duel["players"]
     challenger["known"] = cards_of(story["ghosts"])
@@ -240,7 +250,9 @@ async def _after_move(live: Live, *, extra: float = 0.0) -> None:
         row = None
         try:
             stars = stars_for(playing["power"], live.levels[playing["seat"]])
-            row = (await bancho_data.write("duel_map", stars=stars, without_sets=live.sets[-200:]))["map"]
+            by_program = duel["players"][playing["seat"]].get("program")
+            only = {"only_maps": _program["maps"]} if by_program else {}
+            row = (await bancho_data.write("duel_map", stars=stars, without_sets=live.sets[-200:], **only))["map"]
         except bancho_data.BanchoUnavailable:
             logger.error("no map for duel %s, bancho is not there", live.id)
         if row is None:
@@ -288,6 +300,14 @@ async def move(user_id: int, action: str, *, index: int = 0, target: int | None 
         if live.duel["phase"] == "over":
             raise NotAllowed("not_now")
         table = live.table
+        if action == "give_up":
+            # nothing was hit, so the game sent no score
+            playing = live.duel["playing"]
+            if live.duel["phase"] != "play" or playing["seat"] != seat:
+                raise NotAllowed("not_now")
+            live.slow[seat] = 0
+            await _finish_map(live, misses=0, missed=1.0, passed=False, score_id=None)
+            return
         if action == "announce":
             table.announce(seat, name)
         elif action in ("accept", "change_rule"):
@@ -355,7 +375,9 @@ async def _finish_map(live: Live, *, misses: int, missed: float, passed: bool, s
     playing, players = live.duel["playing"], live.duel["players"]
     seat, hit = playing["seat"], playing["seat"]
     round_ = live.duel["round"]
-    gained = live.table.played(seat, misses=misses, missed=missed, passed=passed)
+    grade, live.grade = live.grade, None
+    counted = missed if grade is None else min(missed, grade)
+    gained = live.table.played(seat, misses=misses, missed=counted, passed=passed)
     hit = next(e for e in reversed(live.duel["log"]) if e["event"] == "played")["hit"]
     live.maps.append({
         "user_id": players[seat]["id"], "hit_user_id": players[hit]["id"], "map_id": playing["beatmap"]["id"],
@@ -418,6 +440,7 @@ def view(live: Live, user_id: int) -> dict[str, Any]:
         "extra": duel.get("extra") if duel["turn"] == seat else None,
         "playing": playing if playing is not None and "beatmap" in playing else None,
         "log": duel["log"][-40:],
+        "log_count": len(duel["log"]),
         "winner": duel["winner"],
         "reason": duel.get("reason"),
         "total": duel["total"],

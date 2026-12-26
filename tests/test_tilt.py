@@ -144,19 +144,24 @@ def duels(monkeypatch: pytest.MonkeyPatch):
     return saved
 
 
+async def play_one(duel: live.Live) -> None:
+    if duel.duel["phase"] == "play":
+        playing = duel.duel["playing"]
+        user = duel.duel["players"][playing["seat"]]["id"]
+        await live.score_saved(
+            user, playing["beatmap"]["id"], [*playing["mods"], "CL"], {"great": 90, "miss": 4}, {"great": 100}, True, 5,
+        )
+    else:
+        duel.deadline = 0
+        duel.slow = [0, 0]
+        await live._tick(duel)
+
+
 async def play_out(duel: live.Live) -> None:
     for _ in range(2000):
         if duel.duel["phase"] == "over":
             return
-        if duel.duel["phase"] == "play":
-            playing = duel.duel["playing"]
-            user = duel.duel["players"][playing["seat"]]["id"]
-            await live.score_saved(
-                user, playing["beatmap"]["id"], [*playing["mods"], "CL"], {"great": 90, "miss": 4}, {"great": 100}, True, 5,
-            )
-        else:
-            duel.deadline = 0
-            await live._tick(duel)
+        await play_one(duel)
 
 
 async def test_two_players(duels):
@@ -182,18 +187,30 @@ async def test_two_players(duels):
     assert live.duel_of(3).revision == before
     await live.score_saved(challenger, 100, [], {"great": 80, "miss": 2}, {"great": 100}, False, 5)
     row = live.duel_of(3).maps[0]
+    with pytest.raises(NotAllowed):
+        await live.move(challenger, "give_up")
     assert row["misses"] == 20 and row["missed"] == 0.2  # notes after the player left count too
 
 
 async def test_with_the_program(duels):
     with pytest.raises(NotAllowed, match="program_away"):
         await live.join(3, "A", program=True)
-    live.program_is_here()
+    live.program_is_here(1.1, [5, 6])
     await live.join(3, "A", program=True)
     with pytest.raises(NotAllowed, match="program_busy"):
         await live.join(4, "B", program=True)
     duel = live.duel_of(3)
     assert duel.duel["players"][1]["limit"] == rules.STORY_LIMITS[0]
+    for _ in range(100):
+        if duel.duel["phase"] == "play" and duel.duel["turn"] == rules.BOSS:
+            break
+        await play_one(duel)
+    # she missed everything, which is normal for her
+    live.program_grade(0.02)
+    playing = duel.duel["playing"]
+    await live.score_saved(9, playing["beatmap"]["id"], playing["mods"], {"miss": 50}, {"great": 50}, False, 5)
+    played = [e for e in duel.duel["log"] if e["event"] == "played"][-1]
+    assert played["misses"] == 50 and played["missed"] == 0.02
     monkey_slow = live.SLOW_MOVES
     live.SLOW_MOVES = 10**6
     try:
@@ -244,4 +261,4 @@ async def test_the_api(client, fake_data, duels):
     assert refused.status_code == 409
     assert (await client.post("/api/v2/tsg/duel", json={}, headers=headers)).json()["status"] == "waiting"
     assert (await client.delete("/api/v2/tsg/duel", headers=headers)).status_code == 204
-    assert (await client.post("/api/v2/tsg/duel/here", headers=headers)).status_code == 403
+    assert (await client.post("/api/v2/tsg/duel/here", json={"level": 1, "maps": []}, headers=headers)).status_code == 403
