@@ -266,6 +266,27 @@ async def test_score_is_saved_once(client, server):
     assert len(server["submitted"]) == 1
 
 
+@pytest.mark.parametrize("program", [3, 4])
+async def test_duels_of_the_program_stay_off_its_profile(client, server, monkeypatch, program):
+    told = []
+
+    async def score_saved(user_id, beatmap_id, *_, **more):
+        told.append((user_id, beatmap_id, _[-1], more["max_combo"]))
+
+    monkeypatch.setattr("app.api.v2.scores.duels.score_saved", score_saved)
+    monkeypatch.setattr("app.api.v2.scores.duels.program_id", lambda: program)
+    headers = await _login(client)
+    token = (await _token(client, headers)).json()["id"]
+    replays.begin(3, token, _state())
+    replays.add(3, token, _bundle(100, 5, combo=5))
+    url = f"/api/v2/beatmaps/{MAP_ID}/solo/scores/{token}?duel=true"
+    assert (await client.put(url, json=BODY, headers=headers)).status_code == 200
+    # a player cannot hide a play this way
+    assert len(server["submitted"]) == (0 if program == 3 else 1)
+    assert told == [(3, MAP_ID, None if program == 3 else SCORE["id"], BODY["max_combo"])]
+    assert (await client.put(url, json=BODY, headers=headers)).status_code == 409
+
+
 @pytest.mark.parametrize(
     ("mods", "cheat"),
     [

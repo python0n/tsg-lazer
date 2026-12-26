@@ -96,6 +96,13 @@ async def _tell_processed(user_id: int, score_id: int, medals: list[dict]) -> No
         await send_medal(user_id, medal)
 
 
+async def _tell_duel(user_id: int, beatmap_id: int, sent: ScoreSubmissionRequest, score_id: int | None) -> None:
+    await duels.score_saved(
+        user_id, beatmap_id, [mod.acronym for mod in sent.mods], sent.statistics, sent.maximum_statistics,
+        sent.passed, score_id, accuracy=sent.accuracy, max_combo=sent.max_combo,
+    )
+
+
 @router.put("/beatmaps/{beatmap_id}/solo/scores/{token_id}", response_model=None)
 async def submit_score(
     db: DbSession,
@@ -103,6 +110,7 @@ async def submit_score(
     beatmap_id: int,
     token_id: int,
     sent: ScoreSubmissionRequest,
+    duel: bool = False,
 ) -> JSONResponse | dict:
     """A finished (or failed) play, exchanged for the token given before it."""
     if not (get_settings().scores_enabled or get_settings().scores_test):
@@ -122,6 +130,12 @@ async def submit_score(
     if taken.rowcount != 1:
         return _error("this score was already sent", status.HTTP_409_CONFLICT)
 
+    if duel and user.id == duels.program_id():
+        # the program learns on its profile, and duels are not a part of that: they are kept only as duels
+        replays.discard(user.id, token_id)
+        await _tell_duel(user.id, beatmap_id, sent, None)
+        return {}
+
     try:
         saved = await submission.save(user, token, sent)
     except submission.Refused as e:
@@ -134,10 +148,7 @@ async def submit_score(
     await db.execute(
         update(PlayToken).where(PlayToken.id == token_id).values(score_id=saved["id"]),
     )
-    await duels.score_saved(
-        user.id, beatmap_id, [mod.acronym for mod in sent.mods], sent.statistics, sent.maximum_statistics,
-        sent.passed, saved["id"],
-    )
+    await _tell_duel(user.id, beatmap_id, sent, saved["id"])
     medals = saved.pop("medals", [])
     task = asyncio.create_task(_tell_processed(user.id, saved["id"], medals))
     _background.add(task)

@@ -351,7 +351,7 @@ def emote(user_id: int, name: str) -> None:
 
 async def score_saved(
     user_id: int, beatmap_id: int, mods: list[str], statistics: dict[str, int], maximum: dict[str, int],
-    passed: bool, score_id: int | None,
+    passed: bool, score_id: int | None, *, accuracy: float | None = None, max_combo: int | None = None,
 ) -> None:
     """A play from the game; when it is the map of the duel, the duel goes on."""
     live = duel_of(user_id)
@@ -368,11 +368,17 @@ async def score_saved(
         judged = sum(statistics.get(result) or 0 for result in MAIN_RESULTS)
         notes = max(1, judged, sum(maximum.get(result) or 0 for result in MAIN_RESULTS))
         misses = (statistics.get("miss") or 0) + notes - judged
-        await _finish_map(live, misses=misses, missed=misses / notes, passed=passed, score_id=score_id)
+        await _finish_map(
+            live, misses=misses, missed=misses / notes, passed=passed, score_id=score_id, accuracy=accuracy,
+            max_combo=max_combo,
+        )
         live.slow[seat] = 0
 
 
-async def _finish_map(live: Live, *, misses: int, missed: float, passed: bool, score_id: int | None) -> None:
+async def _finish_map(
+    live: Live, *, misses: int, missed: float, passed: bool, score_id: int | None, accuracy: float | None = None,
+    max_combo: int | None = None,
+) -> None:
     playing, players = live.duel["playing"], live.duel["players"]
     seat, hit = playing["seat"], playing["seat"]
     round_ = live.duel["round"]
@@ -384,6 +390,7 @@ async def _finish_map(live: Live, *, misses: int, missed: float, passed: bool, s
         "user_id": players[seat]["id"], "hit_user_id": players[hit]["id"], "map_id": playing["beatmap"]["id"],
         "score_id": score_id, "round": round_, "power": playing["power"], "mods": "".join(playing["mods"]),
         "misses": misses, "missed": round(missed, 4), "passed": passed, "gained": gained,
+        "accuracy": accuracy, "max_combo": max_combo,
     })
     # the result is shown before the next move
     await _after_move(live, extra=6)
