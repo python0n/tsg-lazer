@@ -297,6 +297,7 @@ async def test_duels_of_the_program_stay_off_its_profile(client, server, monkeyp
         ([{"acronym": "SSC"}], True),
         ([{"acronym": "ADC"}], True),
         ([{"acronym": "CAS"}], True),
+        ([{"acronym": "CGD"}], True),
         ([{"acronym": "TW", "settings": {"speed_change": 5}}], None),
         ([{"acronym": "TW", "settings": {"speed_change": "x"}}], None),
     ],

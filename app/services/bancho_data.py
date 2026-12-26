@@ -45,7 +45,7 @@ def ruleset_id(name: str | None) -> int:
 # plays with the cheat mods of the TSG client; the second one also with the relax mod
 # numbers of the first ruleset, the others follow; there is no relax in mania
 CHEAT_MODES = {"cheat": 12, "cheatrelax": 16}
-CHEAT_MODS = {"AA", "RXC", "TW", "HDR", "FLR", "ARC", "SSC", "ADC", "CAS"}
+CHEAT_MODS = {"AA", "RXC", "TW", "HDR", "FLR", "ARC", "SSC", "ADC", "CAS", "CGD"}
 
 
 def variant_mode(ruleset: int, variant: str | None) -> int | None:

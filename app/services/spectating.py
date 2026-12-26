@@ -35,7 +35,7 @@ STABLE_MODS = {
     "NF", "EZ", "TD", "HD", "HR", "SD", "DT", "RX", "HT", "NC", "FL", "SO", "AP", "PF",
     "FI", "MR", "1K", "2K", "3K", "4K", "5K", "6K", "7K", "8K", "9K",
 }
-INVISIBLE_MODS = {"CL", "AA", "RXC", "HDR", "FLR", "ARC", "SSC", "ADC", "CAS"}
+INVISIBLE_MODS = {"CL", "AA", "RXC", "HDR", "FLR", "ARC", "SSC", "ADC", "CAS", "CGD"}
 
 _FINISHED = {
     "Completion": SpectatedUserState.PASSED, "Fail": SpectatedUserState.FAILED,

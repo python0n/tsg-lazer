@@ -100,7 +100,7 @@ public static class Conversion
 
     // cheats of the TSG client: played openly, saved in rankings of their own.
     // they change nothing in how a play is counted, so only the replay file knows about them
-    private static readonly HashSet<string> cheats = new HashSet<string> { "AA", "RXC", "TW", "HDR", "FLR", "ARC", "SSC", "ADC", "CAS" };
+    private static readonly HashSet<string> cheats = new HashSet<string> { "AA", "RXC", "TW", "HDR", "FLR", "ARC", "SSC", "ADC", "CAS", "CGD" };
 
     private static bool isRanked(Mod mod, int rulesetId) => mod switch
     {
