@@ -43,6 +43,7 @@ SECONDS = {"announce": 30, "accept": 30, "offer": 30, "pick": 60}
 TO_START = 100  # to download the map and look at it, on top of its length
 SLOW_MOVES = 3  # in a row, and the duel is lost
 KEEP_FINISHED = 600.0
+PROGRAM_COMES = 25.0  # when nobody else does
 STOPPED_WAITING = 40.0  # without a request the player is not in the queue any more
 PROGRAM_IS_THERE = 45.0
 LONGEST_ANSWER = 25.0
@@ -507,12 +508,25 @@ async def _tick(live: Live) -> None:
                 await _after_move(live)
 
 
+async def _send_program() -> None:
+    """The one who has waited for too long plays with the program."""
+    late = [i for i, w in _waiting.items() if time.monotonic() - w["since"] > PROGRAM_COMES]
+    if not late or program_state() != "free":
+        return
+    try:
+        await join(late[0], _waiting[late[0]]["name"], program=True)
+    except (NotAllowed, bancho_data.BanchoUnavailable) as e:
+        logger.warning("the program did not come: %r", e)
+    _wake_waiting()
+
+
 async def run() -> None:
     while True:
         await asyncio.sleep(0.5)
         gone = [i for i, w in _waiting.items() if time.monotonic() - w["seen"] > STOPPED_WAITING]
         for user_id in gone:
             leave_queue(user_id)
+        await _send_program()
         for live in list(_duels.values()):
             try:
                 await _tick(live)

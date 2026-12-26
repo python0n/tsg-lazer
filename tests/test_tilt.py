@@ -224,6 +224,16 @@ async def test_with_the_program(duels):
     assert (await live.state(3))["status"] == "none"
 
 
+async def test_the_program_comes_when_nobody_else_does(duels):
+    live.program_is_here(1.0, [5])
+    await live.join(3, "A", program=False)
+    await live._send_program()
+    assert (await live.state(3))["status"] == "waiting"
+    live._waiting[3]["since"] -= live.PROGRAM_COMES + 1
+    await live._send_program()
+    assert (await live.state(3))["duel"]["players"][1]["program"] and not live._waiting
+
+
 async def test_leaving_and_being_slow(duels):
     await live.join(3, "A", program=False)
     await live.join(4, "B", program=False)
