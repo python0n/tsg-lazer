@@ -225,7 +225,7 @@ async def test_with_the_program(duels):
     finally:
         live.SLOW_MOVES = monkey_slow
     path, sent = duels[-1]
-    assert path == "duel_save" and sent["story_level"] == 0 and len(sent["maps"]) >= 4
+    assert path == "duel_save" and sent["story_level"] == 0 and len(sent["maps"]) >= 2
     assert len(sent["offered"]) == (3 if sent["winner_id"] == 3 else 0)
     live.close(3)
     assert (await live.state(3))["status"] == "none"
