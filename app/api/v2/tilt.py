@@ -1,5 +1,6 @@
 """TSG!tilt: duels in which maps and misses make you lose your temper."""
 
+from typing import Annotated
 from typing import Literal
 
 from fastapi import APIRouter
@@ -98,6 +99,8 @@ async def take_ghost(user: ActiveUser, sent: Ghost) -> dict:
 class Here(BaseModel):
     level: float = Field(ge=0, le=15)
     maps: list[int] = Field(max_length=10_000)
+    # it can also play as good as it was on each of these levels
+    levels: list[Annotated[float, Field(ge=0, le=15)]] = Field(default=[], max_length=100)
 
 
 def _only_program(user: ActiveUser) -> None:
@@ -107,7 +110,7 @@ def _only_program(user: ActiveUser) -> None:
 
 @router.post("/tsg/duel/here", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(_only_program)])
 async def program_is_here(sent: Here) -> None:
-    live.program_is_here(sent.level, sent.maps)
+    live.program_is_here(sent.level, sent.maps, sent.levels)
 
 
 class Grade(BaseModel):

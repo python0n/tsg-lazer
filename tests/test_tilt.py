@@ -224,6 +224,14 @@ async def test_with_the_program(duels):
     assert (await live.state(3))["status"] == "none"
 
 
+async def test_the_program_plays_like_the_player(duels):
+    live.program_is_here(1.1, [5], [0.8, 3.0, 4.7, 5.3])
+    await live.join(3, "A", program=True)
+    assert live.duel_of(3).levels == [5.0, 4.7]
+    assert live.view(live.duel_of(3), 9)["level"] == 4.7
+    live.close(3)
+
+
 async def test_the_program_comes_when_nobody_else_does(duels):
     live.program_is_here(1.0, [5])
     await live.join(3, "A", program=False)

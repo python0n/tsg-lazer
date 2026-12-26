@@ -13,6 +13,7 @@ import logging
 import os
 import random
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import UTC
@@ -89,7 +90,7 @@ _of_user: dict[int, int] = {}
 _waiting: dict[int, dict[str, Any]] = {}
 _waiting_changed = asyncio.Event()
 _program_seen = 0.0
-_program: dict[str, Any] = {"level": 1.0, "maps": []}
+_program: dict[str, Any] = {"levels": [1.0], "maps": []}
 _numbers = {"duel": int(time.time()), "revision": int(time.time() * 1000)}
 
 
@@ -120,17 +121,22 @@ def program_id() -> int:
     return get_settings().duel_program_id
 
 
-def program_is_here(level: float, maps: list[int]) -> None:
+def program_is_here(level: float, maps: list[int], levels: Sequence[float] = ()) -> None:
     """The program says from time to time that it can play, and what it can play."""
     global _program_seen
     _program_seen = time.monotonic()
-    _program.update(level=level, maps=maps)
+    _program.update(levels=list(levels) or [level], maps=maps)
+
+
+def _program_level(player: float) -> float:
+    """The closest to the player it can be, so that nobody sits down with a much better or a much worse one."""
+    return min(_program["levels"], key=lambda level: abs(level - player))
 
 
 def program_grade(missed: float) -> None:
     """How the program did for itself, as the part of notes a person would have missed.
 
-    It is a beginner which misses most of the notes, so plain numbers would make every duel the same.
+    It misses more on hard maps than people do, so plain numbers would make every duel the same.
     """
     live = duel_of(program_id())
     if live is not None and live.duel["phase"] == "play" and live.duel["turn"] == BOSS:
@@ -184,7 +190,7 @@ async def _start_story(user_id: int, name: str) -> None:
         raise
     story = player["story"]
     level = _story_level(story)
-    live.levels = [player["level"], _program["level"]]
+    live.levels = [player["level"], _program_level(player["level"])]
     live.story = {**story, "level": level}
     challenger, boss = live.duel["players"]
     challenger["known"] = cards_of(story["ghosts"])
@@ -436,6 +442,7 @@ def view(live: Live, user_id: int) -> dict[str, Any]:
         "seat": seat,
         "round": duel["round"],
         "phase": duel["phase"],
+        "level": live.levels[seat],
         "turn": duel["turn"],
         "seconds": max(0, round(live.deadline - time.time(), 1)) if duel["phase"] != "over" else 0,
         "players": [_player(live, i, seat) for i in (CHALLENGER, BOSS)],
