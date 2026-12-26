@@ -48,6 +48,14 @@ TSG Lazer  --->  tsg-lazer (FastAPI)  --->  bancho.py-ex  --->  MySQL, Redis
   stable and lazer sit in them together, and bancho decides about everything. The others (`app/services/rooms.py`) are
   only for lazer and live in memory, with everything lazer has. Plays from both are saved like any other.
 
+### TSG!tilt and the training center
+- `app/services/tilt`: duels in progress, their rules and cards, and what both players see. Maps for a duel, the level of
+  players and finished duels are in bancho.
+- `app/api/v2/training.py`: numbers from the replays of a player, the plan for today and practice maps, passed between
+  the client and bancho.
+- An opponent from the server, tsgsama, can come when nobody else does. She is not a part of this repository: she plays only
+  on taksiegra and for now there are no plans to publish her.
+
 ## Running
 
 Docker Compose builds and starts both parts and a small MySQL and Redis:
