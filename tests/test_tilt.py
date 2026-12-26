@@ -3,6 +3,7 @@
 import random
 import time
 
+import httpx
 import pytest
 
 from app.services import bancho_data
@@ -257,6 +258,14 @@ async def test_what_the_mirror_says(monkeypatch):
     maps._taken_down.clear()
     assert [await maps.can_be_downloaded(i) for i in (1, 2, 3, maps.BSS_SET_ID_MIN)] == [False, True, True, True]
     assert maps._taken_down == {1: True, 2: False}  # no answer is asked for again
+
+
+async def test_a_busy_mirror_is_asked_again(monkeypatch):
+    answers = [httpx.Response(429, headers={"retry-after": "0"}), httpx.Response(200, json=[1])]
+    monkeypatch.setattr(maps, "_client", httpx.AsyncClient(transport=httpx.MockTransport(lambda _: answers.pop(0))))
+    assert await maps._mirror("https://mirror.test/search") == [1]
+    answers.append(httpx.Response(429, headers={"retry-after": "3600"}))
+    assert await maps._mirror("https://mirror.test/search") is None and not answers
 
 
 async def test_the_program_plays_like_the_player(duels):

@@ -24,6 +24,7 @@ HEADERS = {"User-Agent": "tsg-lazer"}
 CACHE_TTL = 600.0
 CACHE_MAX = 2000
 PAGE_SIZE = 50
+LONGEST_PAUSE = 6
 BSS_SET_ID_MIN = 1_073_741_824
 
 _SEARCH_STATUS = {
@@ -53,6 +54,14 @@ async def _mirror(url: str, *, patience: float = 6.0, **params: Any) -> Any:
         _client = httpx.AsyncClient(headers=HEADERS, timeout=6.0)
     try:
         response = await _client.get(url, params=params, timeout=patience)
+        if response.status_code == 429:
+            # too many requests from this address; the pause is a matter of seconds
+            wait = response.headers.get("retry-after", "")
+            if wait.isdigit() and int(wait) <= LONGEST_PAUSE:
+                await asyncio.sleep(int(wait))
+                response = await _client.get(url, params=params, timeout=patience)
+        if response.status_code not in (200, 404):
+            logger.warning("mirror %s answered %s", url, response.status_code)
         return response.json() if response.status_code == 200 else None
     except (httpx.HTTPError, ValueError) as e:
         logger.warning("mirror %s failed: %r", url, e)
