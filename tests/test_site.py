@@ -592,3 +592,33 @@ async def test_replay_file_only_for_bancho(client, monkeypatch):
     r = await client.post(url, json=file, headers={"X-Lazer-Key": "secret"})
     assert r.status_code == 200 and r.json() == {"refused": None, "score": 5}
     assert asked == [("/file", 7)]
+
+
+async def test_look_for_videos(client, fake_data, tmp_path, monkeypatch):
+    import io
+    import json
+    import os
+    import zipfile
+
+    from app.core.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "looks_path", str(tmp_path / "render"))
+    look = {"has_skin": True, "skin": "Mine", "dim": 0.7, "beatmap_colours": False}
+    assert (await client.post("/api/v2/tsg/videos/look", json=look)).status_code == 401
+    assert (await client.put("/api/v2/tsg/videos/skin", content=b"x")).status_code == 401
+    headers = await _login(client)
+    assert (await client.post("/api/v2/tsg/videos/look", json=look, headers=headers)).status_code == 409
+    assert (await client.put("/api/v2/tsg/videos/skin", content=b"not a skin", headers=headers)).status_code == 422
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("cursor.png", b"x")
+    old = tmp_path / "render" / "9.osk"
+    old.write_bytes(b"old")
+    os.utime(old, (1, 1))
+    assert (await client.put("/api/v2/tsg/videos/skin", content=archive.getvalue(), headers=headers)).status_code == 204
+    assert (await client.post("/api/v2/tsg/videos/look", json=look, headers=headers)).status_code == 204
+    # always the player of the token; what was not sent is not written, and nothing old or half sent is left
+    assert sorted(p.name for p in (tmp_path / "render").iterdir()) == ["3.json", "3.osk"]
+    assert json.loads((tmp_path / "render" / "3.json").read_text()) == look
+    for wrong in ({"dim": 2}, {"skin": "x" * 200}):
+        assert (await client.post("/api/v2/tsg/videos/look", json=wrong, headers=headers)).status_code == 422

@@ -8,6 +8,7 @@ from app.api.v2 import bss
 from app.api.v2 import chat
 from app.api.v2 import feedback
 from app.api.v2 import friends
+from app.api.v2 import look
 from app.api.v2 import me
 from app.api.v2 import notifications
 from app.api.v2 import oauth
@@ -42,4 +43,5 @@ router.include_router(blocks.router, tags=["Blocks"])
 router.include_router(tags.router, tags=["Tags"])
 router.include_router(feedback.router, tags=["Feedback"])
 router.include_router(training.router, tags=["Training"])
+router.include_router(look.router, tags=["Videos"])
 router.include_router(tilt.router, tags=["Duels"])

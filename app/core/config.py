@@ -77,6 +77,8 @@ class Settings(BaseSettings):
     replays_path: str = "./data/replays"
     avatars_path: str = "./data/avatars"
     covers_path: str = "./data/covers"
+    # skins and settings from the game, for videos of replays
+    looks_path: str = "./data/render"
     avatar_max_mb: int = 5
     cover_max_mb: int = 10
     assets_base_url: str = "https://taksiegra.ovh"
