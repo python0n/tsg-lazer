@@ -16,6 +16,7 @@ from app.services import bancho_data
 router = APIRouter()
 
 MD5 = r"^[0-9a-f]{32}$"
+CHANGE = r"^(reach|small|stay|streams):-?[0-9]{1,2}:[0-9]{1,6}$"
 INT = 2_147_483_647
 
 
@@ -65,9 +66,15 @@ async def save_playcounts(user: CurrentUser, sent: Playcounts) -> None:
 @router.get("/tsg/training/plan")
 async def plan(
     user: CurrentUser, harder: int = Query(0, ge=-10, le=10), seed: int = Query(0, ge=0, le=1_000_000),
+    change: Annotated[list[Annotated[str, Field(pattern=CHANGE)]], Query(max_length=4)] = [],
 ) -> dict:
-    """Exercises for today with maps for them."""
-    return await bancho_data.write("training_plan", user_id=user.id, harder=harder, seed=seed)
+    """Exercises for today with maps for them. `change`: one exercise on its own, as key:harder:seed."""
+    changes = {}
+    for key, more, other in (one.split(":") for one in change):
+        changes[key] = {"task": key, "harder": max(-10, min(10, int(more))), "seed": int(other)}
+    return await bancho_data.write(
+        "training_plan", user_id=user.id, harder=harder, seed=seed, changes=list(changes.values()),
+    )
 
 
 Skill = Literal[
