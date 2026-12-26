@@ -34,6 +34,7 @@ from app.services import match_history
 from app.services import replays
 from app.services import site
 from app.services import spectating
+from app.services.tilt import live as duels
 from app.services.hub_state import close_hub_state_service
 from app.services.hub_state import get_hub_state_service
 
@@ -66,12 +67,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     messages = asyncio.create_task(chat.listen(send_to))
     frames = asyncio.create_task(spectating.pass_on_frames())
     old_matches = asyncio.create_task(match_history.close_old())
+    if kept := duels.load_after_restart():
+        logger.info("Duels from before the restart: %s", kept)
+    duel_clock = asyncio.create_task(duels.run())
 
     yield
 
     # Shutdown; the plays first, there may be little time
     if kept := replays.save_for_restart():
         logger.info("Plays in progress kept for after the restart: %s", kept)
+    duel_clock.cancel()
+    if kept := duels.save_for_restart():
+        logger.info("Duels kept for after the restart: %s", kept)
     online.cancel()
     notices.cancel()
     messages.cancel()

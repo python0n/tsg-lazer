@@ -25,6 +25,7 @@ from app.models.score import PlayToken
 from app.services import bancho_data
 from app.services import replays
 from app.services import submission
+from app.services.tilt import live as duels
 
 router = APIRouter()
 
@@ -132,6 +133,10 @@ async def submit_score(
 
     await db.execute(
         update(PlayToken).where(PlayToken.id == token_id).values(score_id=saved["id"]),
+    )
+    await duels.score_saved(
+        user.id, beatmap_id, [mod.acronym for mod in sent.mods], sent.statistics, sent.maximum_statistics,
+        sent.passed, saved["id"],
     )
     medals = saved.pop("medals", [])
     task = asyncio.create_task(_tell_processed(user.id, saved["id"], medals))

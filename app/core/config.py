@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     # counts score v1 and builds .osr files with the code of the client (rules/)
     rules_url: str = "http://tsg-lazer-rules:8080"
 
+    # account of a program which plays duels of TSG!tilt with those who wait, 0 without one
+    duel_program_id: int = 0
+
     # maps, the same address stable downloads from (mirrors, cache and BSS sets)
     map_download_url: str = "https://c.example.com/d"
     bss_cover_url: str = "https://c.example.com/api/v1/bss/bg"
