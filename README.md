@@ -56,6 +56,10 @@ TSG Lazer  --->  tsg-lazer (FastAPI)  --->  bancho.py-ex  --->  MySQL, Redis
 - An opponent from the server, tsgsama, can come when nobody else does. She is not a part of this repository: she plays only
   on taksiegra and for now there are no plans to publish her.
 
+### Videos of replays
+- `app/api/v2/look.py`: the skin and settings a player sends from the game, so that videos of their replays look like it.
+  They are only kept in `data/render` for the service which records the videos, which is not a part of this repository.
+
 ## Running
 
 Docker Compose builds and starts both parts and a small MySQL and Redis:
