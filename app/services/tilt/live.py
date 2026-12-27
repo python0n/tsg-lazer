@@ -2,7 +2,8 @@
 
 A game asks for the state with the revision it knows and the answer waits until something
 changes, so nothing has to be pushed. Moves of the program player and of a player who ran
-out of time are made here; the program only plays its maps.
+out of time are made here; the program only plays its maps, and how it did comes out when the
+other player is done or when the map would have ended, so nobody waits for it.
 """
 
 from __future__ import annotations
@@ -26,7 +27,6 @@ from app.services import bancho_data
 from app.services import maps
 from app.services.replays import MAIN_RESULTS
 from app.services.tilt import robot
-from app.services.tilt.rules import BASIC
 from app.services.tilt.rules import BOSS
 from app.services.tilt.rules import CARDS
 from app.services.tilt.rules import CHALLENGER
@@ -43,6 +43,7 @@ logger = logging.getLogger(__name__)
 
 SECONDS = {"announce": 30, "accept": 30, "offer": 30, "pick": 60}
 TO_START = 100  # to download the map and look at it, on top of its length
+TOGETHER = 45.0  # so long the one who has the map waits for the other one
 SLOW_MOVES = 3  # in a row, and the duel is lost
 KEEP_FINISHED = 600.0
 PROGRAM_COMES = 25.0  # when nobody else does
@@ -67,7 +68,10 @@ class Live:
     emotes: list[dict[str, Any] | None] = field(default_factory=lambda: [None, None])
     saved_id: int | None = None
     ended: float | None = None
-    grade: float | None = None  # of the map the program is playing
+    clocks: list[float] = field(default_factory=lambda: [0.0, 0.0])  # deadlines of the maps being played
+    ready: list[bool] = field(default_factory=lambda: [False, False])
+    together_until: float = 0.0  # and then whoever is ready starts
+    went: float | None = None  # when the players started
     revision: int = 1
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     changed: asyncio.Event = field(default_factory=asyncio.Event)
@@ -134,14 +138,32 @@ def _program_level(player: float) -> float:
     return min(_program["levels"], key=lambda level: abs(level - player))
 
 
-def program_grade(missed: float) -> None:
-    """How the program did for itself, as the part of notes a person would have missed.
+async def program_result(beatmap_id: int, result: dict[str, Any], grade: float) -> None:
+    """How the program did on a map of the duel, known long before the map would have ended.
 
-    It misses more on hard maps than people do, so plain numbers would make every duel the same.
+    `grade`: the part of notes a person would have missed. It misses more on hard maps than people do,
+    so plain numbers would make every duel the same.
     """
     live = duel_of(program_id())
-    if live is not None and live.duel["phase"] == "play" and live.duel["turn"] == BOSS:
-        live.grade = missed
+    if live is None:
+        raise NotAllowed("no_duel")
+    async with live.lock:
+        play = _to_compute(live)
+        if play is None or play["beatmap"]["id"] != beatmap_id:
+            raise NotAllowed("not_now")
+        play["held"] = result | {"grade": grade}
+        live.touch()
+
+
+def _to_compute(live: Live) -> dict[str, Any] | None:
+    """The first map of the program without a result."""
+    if live.duel["phase"] != "play":
+        return None
+    seat = live.seat_of(program_id())
+    return next(
+        (p for p in live.duel["plays"] if p["seat"] == seat and p["result"] is None and "held" not in p and "beatmap" in p),
+        None,
+    )
 
 
 def program_state() -> str:
@@ -161,6 +183,7 @@ async def join(user_id: int, name: str, *, program: bool) -> None:
     """Waits for another player, or starts with the program at once."""
     if _busy(user_id):
         return
+    close(user_id)
     if program:
         if program_state() != "free":
             raise NotAllowed("program_busy" if program_state() == "busy" else "program_away")
@@ -197,8 +220,7 @@ async def _start_story(user_id: int, name: str) -> None:
     challenger["known"] = cards_of(story["ghosts"])
     challenger["limit"] += 2 * story["ghosts"].get("sleep", 0)
     boss["limit"] = STORY_LIMITS[level]
-    if level == 0:
-        boss["known"] = dict.fromkeys(BASIC, 1)
+    boss["known"] = {}  # she has her rules, the cards are for the player
     _begin(live)
 
 
@@ -246,33 +268,53 @@ def _set_clock(live: Live, *, extra: float = 0.0) -> None:
         if duel["players"][duel["turn"]].get("program"):
             live.move_at = now + extra + _rng.uniform(2.5, 6.0)
     elif duel["phase"] == "play":
-        beatmap = (duel["playing"] or {}).get("beatmap")
-        live.deadline = now + TO_START + (beatmap["total_length"] if beatmap else 75) + extra
+        live.went = None
+        live.together_until = now + extra + TOGETHER
+        for seat in (CHALLENGER, BOSS):
+            live.ready[seat] = live.table.current(seat) is None or bool(duel["players"][seat].get("program"))
+            _start_clock(live, seat, extra=extra)
+
+
+def _start_clock(live: Live, seat: int, *, extra: float = 0.0) -> None:
+    play = live.table.current(seat)
+    if play is not None:
+        live.clocks[seat] = time.time() + TO_START + play["beatmap"]["total_length"] + extra
+
+
+def _go(live: Live) -> None:
+    """Everybody who has something to play has the map, or somebody waited long enough."""
+    if live.duel["phase"] == "play" and live.went is None and (all(live.ready) or time.time() >= live.together_until):
+        live.went = time.time()
+        live.touch()
 
 
 async def _after_move(live: Live, *, extra: float = 0.0) -> None:
     """Everything which has to follow a move, with the lock of the duel taken."""
     duel = live.duel
-    while duel["phase"] == "play" and "beatmap" not in duel["playing"]:
-        playing = duel["playing"]
+    while duel["phase"] == "play" and (play := next((p for p in duel["plays"] if "beatmap" not in p), None)):
         row = None
         try:
-            stars = stars_for(playing["power"], live.levels[playing["seat"]])
-            by_program = duel["players"][playing["seat"]].get("program")
+            stars = stars_for(play["power"], live.levels[play["seat"]])
+            by_program = duel["players"][play["seat"]].get("program")
             only = {"only_maps": _program["maps"]} if by_program else {}
             for _ in range(3):
-                row = (await bancho_data.write("duel_map", stars=stars, without_sets=live.sets[-200:], **only))["map"]
+                row = (
+                    await bancho_data.write(
+                        "duel_map", stars=stars, length=duel["length"], without_sets=live.sets[-200:], **only,
+                    )
+                )["map"]
                 if row is None or await maps.can_be_downloaded(row["set_id"]):
                     break
                 live.sets.append(row["set_id"])  # taken down, so nobody could play it
         except bancho_data.BanchoUnavailable:
             logger.error("no map for duel %s, bancho is not there", live.id)
         if row is None:
-            # it is nobody's fault, so the map counts as a decent play
-            live.table.played(playing["seat"], misses=1, missed=0.02, passed=True)
+            # it is nobody's fault, so nobody plays this round and every map counts as a decent play
+            for unplayed in list(duel["plays"]):
+                live.table.played(unplayed["seat"], misses=1, missed=0.02, passed=True)
             continue
         live.sets.append(row["set_id"])
-        playing["beatmap"] = row
+        play["beatmap"] = row
     _set_clock(live, extra=extra)
     if duel["phase"] == "over" and live.ended is None:
         live.ended = time.time()
@@ -314,11 +356,15 @@ async def move(user_id: int, action: str, *, index: int = 0, target: int | None 
         table = live.table
         if action == "give_up":
             # nothing was hit, so the game sent no score
-            playing = live.duel["playing"]
-            if live.duel["phase"] != "play" or playing["seat"] != seat:
+            if table.current(seat) is None:
                 raise NotAllowed("not_now")
             live.slow[seat] = 0
-            await _finish_map(live, misses=0, missed=1.0, passed=False, score_id=None)
+            await _finish_map(live, seat, misses=0, missed=1.0, passed=False)
+            return
+        if action == "ready":
+            if table.current(seat) is not None:
+                live.ready[seat] = True
+                _go(live)
             return
         if action == "announce":
             table.announce(seat, name)
@@ -370,41 +416,49 @@ async def score_saved(
         return
     seat = live.seat_of(user_id)
     async with live.lock:
-        playing = live.duel["playing"]
+        play = live.table.current(seat)
         if (
-            live.duel["phase"] != "play" or playing["seat"] != seat or "beatmap" not in playing
-            or playing["beatmap"]["id"] != beatmap_id or set(mods) - {"CL", "TD"} != set(playing["mods"])
+            play is None or "beatmap" not in play or play["beatmap"]["id"] != beatmap_id
+            or set(mods) - {"CL", "TD"} != set(play["mods"])
         ):
             return
         judged = sum(statistics.get(result) or 0 for result in MAIN_RESULTS)
         notes = max(1, judged, sum(maximum.get(result) or 0 for result in MAIN_RESULTS))
         misses = (statistics.get("miss") or 0) + notes - judged
         await _finish_map(
-            live, misses=misses, missed=misses / notes, passed=passed, score_id=score_id, accuracy=accuracy,
+            live, seat, misses=misses, missed=misses / notes, passed=passed, score_id=score_id, accuracy=accuracy,
             max_combo=max_combo,
         )
         live.slow[seat] = 0
 
 
 async def _finish_map(
-    live: Live, *, misses: int, missed: float, passed: bool, score_id: int | None, accuracy: float | None = None,
-    max_combo: int | None = None,
+    live: Live, seat: int, *, misses: int, missed: float, passed: bool, score_id: int | None = None,
+    accuracy: float | None = None, max_combo: int | None = None, grade: float | None = None,
 ) -> None:
-    playing, players = live.duel["playing"], live.duel["players"]
-    seat, hit = playing["seat"], playing["seat"]
-    round_ = live.duel["round"]
-    grade, live.grade = live.grade, None
+    play, players, round_ = live.table.current(seat), live.duel["players"], live.duel["round"]
+    if play is None:
+        return
+    play["sent"] = {
+        "score_id": score_id, "accuracy": accuracy, "max_combo": max_combo, "missed": round(missed, 4),
+    }
     counted = missed if grade is None else min(missed, grade)
-    gained = live.table.played(seat, misses=misses, missed=counted, passed=passed)
-    hit = next(e for e in reversed(live.duel["log"]) if e["event"] == "played")["hit"]
-    live.maps.append({
-        "user_id": players[seat]["id"], "hit_user_id": players[hit]["id"], "map_id": playing["beatmap"]["id"],
-        "score_id": score_id, "round": round_, "power": playing["power"], "mods": "".join(playing["mods"]),
-        "misses": misses, "missed": round(missed, 4), "passed": passed, "gained": gained,
-        "accuracy": accuracy, "max_combo": max_combo,
-    })
-    # the result is shown before the next move
-    await _after_move(live, extra=6)
+    settled = live.table.played(seat, misses=misses, missed=counted, passed=passed)
+    if not settled:
+        _start_clock(live, seat)
+        live.touch()
+        return
+    live.maps += [
+        {
+            "user_id": players[done["seat"]]["id"], "hit_user_id": players[done["hit"]]["id"],
+            "map_id": done["beatmap"]["id"], "round": round_, "power": done["power"], "mods": "".join(done["mods"]),
+            "misses": done["result"]["misses"], "passed": done["result"]["passed"], "gained": done["gained"],
+            **done["sent"],
+        }
+        for done in settled
+    ]
+    # the results are shown before the next move
+    await _after_move(live, extra=4 + 2 * len(settled))
 
 
 # --- what a player sees --------------------------------------------------------------
@@ -437,19 +491,45 @@ def _player(live: Live, seat: int, viewer: int) -> dict[str, Any]:
     return seen
 
 
+def _playing(live: Live, seat: int) -> dict[str, Any] | None:
+    """The map of this player, or of the other one when this one is done."""
+    if live.duel["phase"] != "play":
+        return None
+    if live.duel["players"][seat].get("program"):
+        play = _to_compute(live)
+    else:
+        play = live.table.current(seat) or live.table.current(1 - seat)
+    if play is None or "beatmap" not in play:
+        return None
+    return {
+        **{name: play[name] for name in ("map", "seat", "power", "mods", "beatmap")},
+        "added": live.table.power_of(play["map"]), "go": live.went is not None,
+    }
+
+
+def _seconds(live: Live, seat: int) -> float:
+    if live.duel["phase"] == "over":
+        return 0
+    until = live.deadline
+    if live.duel["phase"] == "play":
+        until = live.clocks[seat if live.table.current(seat) is not None else 1 - seat]
+    return max(0, round(until - time.time(), 1))
+
+
 def view(live: Live, user_id: int) -> dict[str, Any]:
     duel, seat = live.duel, live.seat_of(user_id)
-    playing = duel["playing"]
-    if playing is not None and "beatmap" in playing:
-        playing = {**playing, "added": live.table.power_of(playing["map"])}
+    playing, turn = _playing(live, seat), duel["turn"]
+    if duel["phase"] == "play":
+        turn = playing["seat"] if playing is not None else 1 - seat
     return {
         "id": live.id,
         "seat": seat,
         "round": duel["round"],
         "phase": duel["phase"],
         "level": live.levels[seat],
-        "turn": duel["turn"],
-        "seconds": max(0, round(live.deadline - time.time(), 1)) if duel["phase"] != "over" else 0,
+        "turn": turn,
+        "seconds": _seconds(live, seat),
+        "length": duel["length"],
         "players": [_player(live, i, seat) for i in (CHALLENGER, BOSS)],
         "table": [_slot(slot, seat) for slot in duel["table"]],
         "on_table": duel.get("on_table", []) if duel["phase"] not in ("announce", "accept", "offer") else [],
@@ -458,7 +538,7 @@ def view(live: Live, user_id: int) -> dict[str, Any]:
         "change_maps_cost": live.table.change_cost(),
         "change_rule_cost": live.table.change_rule_cost(),
         "extra": duel.get("extra") if duel["turn"] == seat else None,
-        "playing": playing if playing is not None and "beatmap" in playing else None,
+        "playing": playing,
         "log": duel["log"][-40:],
         "log_count": len(duel["log"]),
         "winner": duel["winner"],
@@ -502,6 +582,30 @@ async def state(user_id: int, known: int = 0) -> dict[str, Any]:
 # --- all the time -----------------------------------------------------------------------
 
 
+async def _tick_plays(live: Live, now: float) -> None:
+    _go(live)
+    table = live.table
+    for seat in (CHALLENGER, BOSS):
+        play = table.current(seat)
+        if play is None:
+            continue
+        held = play.get("held")
+        if held is not None:
+            alone = table.current(1 - seat) is None
+            ended = live.went is not None and now >= live.went + play["beatmap"]["total_length"]
+            if alone or ended:
+                await _finish_map(live, seat, **held)
+                return
+        elif now >= live.clocks[seat]:
+            live.slow[seat] += 1
+            if live.slow[seat] >= 2:
+                table.finish(1 - seat, "left")
+                await _after_move(live)
+            else:
+                await _finish_map(live, seat, misses=0, missed=1.0, passed=False)
+            return
+
+
 async def _tick(live: Live) -> None:
     now, duel = time.time(), live.duel
     if duel["phase"] == "over":
@@ -511,17 +615,18 @@ async def _tick(live: Live) -> None:
     if duel["phase"] == "start":
         return
     async with live.lock:
+        if duel["phase"] == "play":
+            await _tick_plays(live, now)
+            return
         seat = duel["turn"]
         if live.move_at is not None and now >= live.move_at:
             robot.move(live.table, seat)
             await _after_move(live)
         elif now >= live.deadline and duel["phase"] != "over":
             live.slow[seat] += 1
-            if live.slow[seat] >= SLOW_MOVES or live.slow[seat] >= 2 and duel["phase"] == "play":
+            if live.slow[seat] >= SLOW_MOVES:
                 live.table.finish(1 - seat, "left")
                 await _after_move(live)
-            elif duel["phase"] == "play":
-                await _finish_map(live, misses=0, missed=1.0, passed=False, score_id=None)
             else:
                 robot.move(live.table, seat, slow=True)
                 await _after_move(live)
@@ -578,7 +683,8 @@ def save_for_restart() -> int:
 def load_after_restart() -> int:
     path = _kept_file()
     try:
-        kept = [Live(**row) for row in json.loads(path.read_text())]
+        # duels under older rules cannot be finished
+        kept = [Live(**row) for row in json.loads(path.read_text()) if "plays" in row["duel"]]
     except FileNotFoundError:
         return 0
     except (OSError, ValueError, TypeError) as e:

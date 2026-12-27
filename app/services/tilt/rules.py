@@ -1,9 +1,10 @@
 """The rules of TSG!tilt, without the network and without a clock.
 
 Two players sit at a table with three maps. Their powers are known, but the maps lie face
-down and shuffled. The challenger takes one and plays it, then the boss takes one of the rest.
-A map adds its power and a point for each percent of missed notes to the tilt of the player,
-and whoever reaches their limit loses. Cards bend this, and the boss brings silly house rules.
+down and shuffled. The challenger takes one, the boss takes one of the rest, and both play at the
+same time. A map adds its power and a point for each percent of missed notes to the tilt of the
+player, and whoever reaches their limit loses. Cards bend this, and the boss brings silly house
+rules, each for one round.
 
 A duel is a plain dict, so it can be kept in a file and shown to the players.
 """
@@ -18,7 +19,7 @@ Duel = dict[str, Any]
 CHALLENGER, BOSS = 0, 1
 LIMIT = 40
 # what the boss of tsgsama can take, by how far the player got with her
-STORY_LIMITS = (30, 35, 40, 45)
+STORY_LIMITS = (35, 42, 48, 54)
 WINS_FOR_LEVEL = 3
 
 POWERS = (1, 2, 3, 4, 5, 6, 7)
@@ -26,6 +27,9 @@ WALL, BREATHER = 9, -3
 MOST_FOR_MISSES = 10
 HAND = 4
 TOTAL_TILT = 10  # this far over the limit
+
+# Seconds of all maps of a round, so that nobody waits long for the other one, and how often they come.
+LENGTHS = {(30, 60): 2, (61, 120): 3, (121, 180): 3, (181, 300): 2}
 
 # from this much tilt the cards work on the second and on the third level
 CARD_LEVELS = (0, 14, 27)
@@ -40,7 +44,7 @@ CARDS: dict[str, dict[str, Any]] = {
     "encore": {"needs": None, "weight": 2, "from": 8},
     "smash": {"needs": "map", "weight": 2},
     "warmup": {"needs": None, "weight": 2},
-    "coin": {"needs": "map", "weight": 3},
+    "coin": {"needs": "map", "weight": 3},  # only who played it knows
     "passon": {"needs": None, "weight": 2},
     "reshuffle": {"needs": None, "weight": 1},
     "hidden": {"needs": None, "weight": 2},
@@ -82,7 +86,7 @@ HOUSE_RULES = (
     "armageddon",  # only breathers and walls
 )
 LAST_CALL_OVER = 5
-RULE_EVERY = 2  # rounds
+RULE_EVERY = 2  # rounds, and it lasts for one
 CHANGE_RULE_COST = 2
 
 
@@ -110,6 +114,7 @@ def new_duel(players: list[dict[str, Any]], *, boss_limit: int = LIMIT) -> Duel:
     """`players`: the challenger and the boss, each with an id and a name.
 
     `known`: the cards a player can draw with their highest levels, everything when left out.
+    A player who knows none does not use cards.
     """
     return {
         "round": 0,
@@ -135,8 +140,8 @@ def new_duel(players: list[dict[str, Any]], *, boss_limit: int = LIMIT) -> Duel:
         "rules": [],
         "offered": [],
         "changes": 0,
-        "queue": [],
-        "playing": None,
+        "length": None,
+        "plays": [],
         "log": [],
         "winner": None,
         "total": False,
@@ -169,6 +174,12 @@ class Table:
         if self.duel["phase"] != phase or self.duel["turn"] != seat:
             raise NotAllowed("not_now")
 
+    def current(self, seat: int) -> dict[str, Any] | None:
+        """What this player has to play now."""
+        if self.duel["phase"] != "play":
+            return None
+        return next((play for play in self.duel["plays"] if play["seat"] == seat and play["result"] is None), None)
+
     def left(self) -> list[int]:
         return [i for i, slot in enumerate(self.duel["table"]) if slot["state"] == "covered"]
 
@@ -199,12 +210,14 @@ class Table:
         duel = self.duel
         duel["round"] += 1
         duel["changes"] = 0
+        duel["rules"] = []
+        lengths = [length for length in LENGTHS if list(length) != duel["length"]]
+        duel["length"] = list(self.rng.choices(lengths, [LENGTHS[length] for length in lengths])[0])
         for player in duel["players"]:
             player["gained"] = None
             player["shaky"] = max(0, player["shaky"] - 1)
         if duel["round"] >= 2 and duel["round"] % RULE_EVERY == 0:
-            free = [name for name in HOUSE_RULES if name not in duel["rules"]]
-            duel["offered"] = self.rng.sample(free, 2)
+            duel["offered"] = self.rng.sample(HOUSE_RULES, 2)
             self._phase("announce", BOSS)
         else:
             self._pour()
@@ -214,8 +227,7 @@ class Table:
         self._expect("announce", seat)
         if name not in self.duel["offered"]:
             raise NotAllowed("not_offered")
-        # two at once from the second one on
-        self.duel["rules"] = [*self.duel["rules"][-1:], name]
+        self.duel["rules"] = [name]
         self.duel["offered"] = []
         self.note("rule", BOSS, rule=name)
         self._phase("accept", CHALLENGER)
@@ -235,7 +247,7 @@ class Table:
             raise NotAllowed("no_tokens")
         player["tokens"] -= self.change_rule_cost()
         old = self.duel["rules"].pop()
-        name = self.rng.choice([r for r in HOUSE_RULES if r != old and r not in self.duel["rules"]])
+        name = self.rng.choice([r for r in HOUSE_RULES if r != old])
         self.duel["rules"].append(name)
         self.note("rule_changed", seat, rule=name)
 
@@ -246,7 +258,7 @@ class Table:
         elif name == "shakes":
             if player["cards"]:
                 player["cards"].pop(self.rng.randrange(len(player["cards"])))
-            player["shaky"] = 3
+            player["shaky"] = 1
 
     def _pour(self) -> None:
         """Three new maps, still face up."""
@@ -303,6 +315,8 @@ class Table:
 
     def give_card(self, seat: int, power: int | None = None) -> None:
         player = self.player(seat)
+        if not player["known"]:
+            return
         if len(player["cards"]) >= HAND:
             player["tokens"] += 1
             return
@@ -355,7 +369,7 @@ class Table:
             player["calm"].append(level)
         elif card == "coin":
             table[target]["power"] = rng.choice((BREATHER, WALL))
-            table[target]["seen"] = []
+            table[target]["seen"] = [seat]
             result["map"] = target
         elif card == "passon":
             player["pass_on"] = True
@@ -368,7 +382,7 @@ class Table:
         self.note("card", seat, card=card, level=level, **result)
 
         if card == "smash":  # no map for this player
-            self._after_plays()
+            self._after_pick()
 
     # --- playing ----------------------------------------------------------------
 
@@ -377,30 +391,36 @@ class Table:
         if index not in self.left():
             raise NotAllowed("no_target")
         extra = self.duel.pop("extra", None)
-        self.duel["queue"] = [index]
         self._take(index, seat)
         if extra == "double" and self.left():
-            second = self.rng.choice(self.left())
-            self.duel["queue"].append(second)
-            self._take(second, seat)
+            self._take(self.rng.choice(self.left()), seat)
         elif extra == "encore":
-            self.duel["encore"] = True
-        self._start_play(seat)
+            for rest in self.left():
+                self._take(rest, 1 - seat)
+        self._after_pick()
 
     def _take(self, index: int, seat: int) -> None:
         slot = self.duel["table"][index]
         slot["state"], slot["by"] = "taken", seat
+        self.duel["plays"].append({"map": index, "seat": seat, "power": slot["power"], "mods": [], "result": None})
 
-    def _start_play(self, seat: int) -> None:
-        index = self.duel["queue"].pop(0)
-        slot, player = self.duel["table"][index], self.player(seat)
-        slot["state"] = "revealed"
-        mods = set(player["mods"])
-        if self.rule("dark"):
-            mods.add("FL")
-        player["mods"] = []
-        self.duel["playing"] = {"map": index, "seat": seat, "power": slot["power"], "mods": sorted(mods)}
-        self._phase("play", seat)
+    def _after_pick(self) -> None:
+        self.duel.pop("extra", None)
+        if self.duel["turn"] == CHALLENGER and self.left():
+            self._phase("pick", BOSS)
+        elif self.duel["plays"]:
+            self._start_plays()
+        else:
+            self._end_round()
+
+    def _start_plays(self) -> None:
+        """Both turn their maps over and play."""
+        for play in self.duel["plays"]:
+            player = self.player(play["seat"])
+            self.duel["table"][play["map"]]["state"] = "revealed"
+            play["mods"] = sorted({*player["mods"], *(["FL"] if self.rule("dark") else [])})
+            player["mods"] = []
+        self._phase("play", CHALLENGER)
 
     def power_of(self, index: int) -> int:
         """What the map adds before misses."""
@@ -430,59 +450,41 @@ class Table:
             total -= 2 * abs(power)
         return max(total, BREATHER if power < 0 or self.rule("decree") else 0)
 
-    def played(self, seat: int, *, misses: int, missed: float, passed: bool) -> int:
-        """The map is over. Returns how much tilt it gave."""
-        self._expect("play", seat)
-        playing = self.duel["playing"]
-        player, index = self.player(seat), playing["map"]
-        gained = self.gain(seat, index, misses=misses, missed=missed, passed=passed)
-        hit = seat
-        if player["pass_on"] and gained > 0:
-            hit = 1 - seat
+    def played(self, seat: int, *, misses: int, missed: float, passed: bool) -> list[dict[str, Any]]:
+        """A map is over. The last one of the round brings the tilt of all of them, and they are returned then."""
+        play = self.current(seat)
+        if play is None:
+            raise NotAllowed("not_now")
+        play["result"] = {"misses": misses, "missed": missed, "passed": passed}
+        if any(other["result"] is None for other in self.duel["plays"]):
+            return []
+        plays, self.duel["plays"] = sorted(self.duel["plays"], key=lambda play: play["seat"]), []
+        for play in plays:
+            self._settle(play)
+        for seat in {play["seat"] for play in plays}:
+            self.player(seat)["pass_on"] = False
+        self._end_round()
+        return plays
+
+    def _settle(self, play: dict[str, Any]) -> None:
+        seat, index, power, result = play["seat"], play["map"], play["power"], play["result"]
+        player = self.player(seat)
+        gained = self.gain(seat, index, **result)
+        hit = 1 - seat if player["pass_on"] and gained > 0 else seat
         target = self.player(hit)
         target["tilt"] = max(0, target["tilt"] + gained)
+        play["gained"], play["hit"] = gained, hit
         player["gained"] = (player["gained"] or 0) + (gained if hit == seat else 0)
         player["played"] = player.get("played", 0) + 1
-        power = playing["power"]
         player["strongest"] = max(power, player.get("strongest", BREATHER)) if player.get("round") == self.duel["round"] else power
         player["round"] = self.duel["round"]
-        tokens = 1 + (power >= 6) + (misses == 0 and passed)
+        tokens = 1 + (power >= 6) + (result["misses"] == 0 and result["passed"])
         player["tokens"] += tokens * (2 if self.rule("double") else 1)
         self.give_card(seat, power)
         self.note(
-            "played", seat, map=index, power=power, misses=misses, missed=round(missed, 3), passed=passed,
-            gained=gained, hit=hit,
+            "played", seat, map=index, power=power, misses=result["misses"], missed=round(result["missed"], 3),
+            passed=result["passed"], gained=gained, hit=hit,
         )
-        self.duel["playing"] = None
-        if self.duel["queue"]:
-            self._start_play(seat)
-        else:
-            player["pass_on"] = False
-            self._after_plays()
-        return gained
-
-    def _after_plays(self) -> None:
-        duel = self.duel
-        duel.pop("extra", None)
-        if duel["turn"] == BOSS or not self.left():
-            self._end_round()
-            return
-        if duel.pop("encore", False):
-            duel["queue"] = self.left()
-            for index in duel["queue"]:
-                self._take(index, BOSS)
-            self._start_play(BOSS)
-            return
-        if self._over(CHALLENGER) and not self._can_boss_fall():
-            self._end_round()
-            return
-        self._phase("pick", BOSS)
-
-    def _can_boss_fall(self) -> bool:
-        """Whether the last map of the round can still make it a draw."""
-        boss = self.player(BOSS)
-        most = max((self.power_of(i) for i in self.left()), default=0) + MOST_FOR_MISSES
-        return boss["tilt"] + most >= self._fall_at(BOSS)
 
     def _fall_at(self, seat: int) -> int:
         over = LAST_CALL_OVER if seat == BOSS and self.rule("lastcall") else 0
@@ -519,7 +521,7 @@ class Table:
     def finish(self, winner: int, reason: str = "tilt") -> None:
         self.duel["winner"] = winner
         self.duel["reason"] = reason
-        self.duel["playing"] = None
+        self.duel["plays"] = []
         self.note("over", winner, reason=reason)
         self._phase("over", winner)
 

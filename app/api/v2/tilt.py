@@ -40,10 +40,14 @@ async def duel_player(user: ActiveUser) -> dict:
 
 class Join(BaseModel):
     program: bool = False
+    # games from before both played at the same time do not send it, and would wait for their turn
+    together: bool = False
 
 
 @router.post("/tsg/duel")
 async def join(user: ActiveUser, sent: Join) -> dict:
+    if not sent.together:
+        raise _refused(NotAllowed("old_client"))
     try:
         await live.join(user.id, user.username, program=sent.program)
     except NotAllowed as e:
@@ -52,7 +56,7 @@ async def join(user: ActiveUser, sent: Join) -> dict:
 
 
 class Move(BaseModel):
-    action: Literal["announce", "accept", "change_rule", "change_maps", "lock_in", "card", "pick", "give_up", "leave"]
+    action: Literal["announce", "accept", "change_rule", "change_maps", "lock_in", "card", "pick", "ready", "give_up", "leave"]
     index: int = Field(0, ge=0, le=10)
     target: int | None = Field(None, ge=0, le=10)
     name: str = Field("", max_length=20)
@@ -113,10 +117,21 @@ async def program_is_here(sent: Here) -> None:
     live.program_is_here(sent.level, sent.maps, sent.levels)
 
 
-class Grade(BaseModel):
+class ProgramResult(BaseModel):
+    beatmap_id: int
+    misses: int = Field(ge=0)
     missed: float = Field(ge=0, le=1)
+    passed: bool
+    accuracy: float = Field(ge=0, le=1)
+    max_combo: int = Field(ge=0)
+    # the part of notes a person of this level would have missed
+    grade: float = Field(ge=0, le=1)
 
 
-@router.post("/tsg/duel/grade", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(_only_program)])
-async def program_grade(sent: Grade) -> None:
-    live.program_grade(sent.missed)
+@router.post("/tsg/duel/result", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(_only_program)])
+async def program_result(sent: ProgramResult) -> None:
+    result = sent.model_dump(exclude={"beatmap_id", "grade"})
+    try:
+        await live.program_result(sent.beatmap_id, result, sent.grade)
+    except NotAllowed as e:
+        raise _refused(e) from e

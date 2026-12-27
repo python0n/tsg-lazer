@@ -15,6 +15,7 @@ from app.services.tilt.rules import NotAllowed
 from app.services.tilt.rules import Table
 
 CLEAN = {"misses": 0, "missed": 0.0, "passed": True}
+PROGRAM_PLAY = {"misses": 50, "missed": 1.0, "passed": False, "accuracy": 0.0, "max_combo": 0}
 
 
 def table(seed: int = 1, **more) -> Table:
@@ -29,9 +30,13 @@ def set_powers(t: Table, *powers: int) -> None:
         slot["power"] = power
 
 
+def played(t: Table) -> list[dict]:
+    return [e for e in t.duel["log"] if e["event"] == "played"]
+
+
 def test_a_round():
     t = table()
-    assert t.duel["phase"] == "offer"
+    assert t.duel["phase"] == "offer" and tuple(t.duel["length"]) in rules.LENGTHS
     with pytest.raises(NotAllowed):
         t.lock_in(1)
     t.change_maps(0)  # free
@@ -40,18 +45,69 @@ def test_a_round():
     assert t.player(0)["tokens"] == 1
     with pytest.raises(NotAllowed):
         t.change_maps(0)
+    length = t.duel["length"]
     t.lock_in(0)
     set_powers(t, 5, 1, 7)
     t.pick(0, 0)
-    # 5 for the map and 3 for three percent of misses
-    assert t.played(0, misses=12, missed=0.03, passed=True) == 8
     assert (t.duel["phase"], t.duel["turn"]) == ("pick", 1)
     with pytest.raises(NotAllowed):
         t.pick(1, 0)
     t.pick(1, 2)
-    assert t.played(1, **CLEAN) == 3  # half of the power for a full combo
-    assert t.duel["round"] == 2 and t.duel["phase"] == "announce"
+    # both play now, in any order, and the results come together
+    assert t.duel["phase"] == "play"
+    assert t.played(1, **CLEAN) == [] and not played(t) and t.player(1)["tilt"] == 0
+    with pytest.raises(NotAllowed):
+        t.played(1, **CLEAN)
+    done = t.played(0, misses=12, missed=0.03, passed=True)
+    # 5 for the map and 3 for three percent of misses, and half of the power for a full combo
+    assert [play["gained"] for play in done] == [8, 3] == [e["gained"] for e in played(t)]
+    assert t.duel["round"] == 2 and t.duel["phase"] == "announce" and t.duel["length"] != length
     assert [len(p["cards"]) for p in t.duel["players"]] == [1, 1]
+
+
+def test_a_rule_lasts_for_one_round():
+    t = table()
+    seen = []
+    for _ in range(12):
+        while t.duel["phase"] != "play":
+            robot.move(t, t.duel["turn"])
+        seen.append(len(t.duel["rules"]))
+        for player in t.duel["players"]:
+            player["tilt"] = 0
+        while t.duel["phase"] == "play":
+            seat = next(play["seat"] for play in t.duel["plays"] if play["result"] is None)
+            t.played(seat, **CLEAN)
+    assert seen == [0, 1] * 6
+
+
+def test_cards():
+    t = table()
+    t.lock_in(0)
+    set_powers(t, 5, 6, 7)
+    t.player(0)["cards"] = ["coin", "double", "hidden"]
+    t.use_card(0, 0, 1)
+    slot = t.duel["table"][1]
+    assert slot["power"] in (rules.WALL, rules.BREATHER) and slot["seen"] == [0]  # a secret of the challenger
+    t.use_card(0, 1)
+    t.use_card(0, 0)
+    t.pick(0, 1)
+    t.pick(1, t.left()[0])
+    mine, more, theirs = t.duel["plays"]
+    assert (mine["seat"], more["seat"], theirs["seat"]) == (0, 0, 1) and theirs["mods"] == ["HD"]
+    t.played(1, **CLEAN)
+    t.played(0, **CLEAN)
+    assert t.current(0) is more
+    assert len(t.played(0, **CLEAN)) == 3
+
+    t = table()
+    t.lock_in(0)
+    t.player(0)["cards"] = ["smash"]
+    t.player(1)["known"] = {}
+    t.use_card(0, 0, 1)
+    assert t.duel["turn"] == 1
+    t.pick(1, t.left()[0])
+    assert t.current(0) is None and len(t.played(1, **CLEAN)) == 1
+    assert t.player(1)["cards"] == []  # the one who knows no cards gets none
 
 
 def test_house_rules():
@@ -80,8 +136,8 @@ def test_boss_needs_more_during_last_call():
     set_powers(t, 1, 5, 5)
     t.player(1)["tilt"] = 36
     t.pick(0, 0)
-    t.played(0, **CLEAN)
     t.pick(1, 1)
+    t.played(0, **CLEAN)
     t.played(1, misses=1, missed=0.02, passed=True)
     assert t.duel["winner"] is None and t.player(1)["tilt"] == 36  # 43, and back under the limit
 
@@ -93,17 +149,17 @@ def test_draw_and_the_end():
     for player in t.duel["players"]:
         player["tilt"] = 35
     t.pick(0, 0)
-    t.played(0, misses=9, missed=0.2, passed=False)
-    assert t.duel["phase"] == "pick"  # the boss can still fall too
     t.pick(1, 1)
-    t.played(1, misses=9, missed=0.2, passed=False)
+    for seat in (0, 1):
+        t.played(seat, misses=9, missed=0.2, passed=False)
     assert t.duel["winner"] is None and t.player(0)["tilt"] == 24
 
 
 def test_every_duel_ends():
     for seed in range(400):
         rng = random.Random(seed)
-        t = Table(rules.new_duel([{"id": 3, "name": "A"}, {"id": 4, "name": "B"}], boss_limit=rng.choice(rules.STORY_LIMITS)), rng)
+        boss = {"id": 4, "name": "B"} | ({"known": {}} if seed % 2 else {})
+        t = Table(rules.new_duel([{"id": 3, "name": "A"}, boss], boss_limit=rng.choice(rules.STORY_LIMITS)), rng)
         t.next_round()
         for _ in range(3000):
             duel = t.duel
@@ -111,7 +167,8 @@ def test_every_duel_ends():
                 break
             if duel["phase"] == "play":
                 missed = rng.choice((0, 0.01, 0.03, 0.08, 0.3))
-                t.played(duel["turn"], misses=int(missed * 200), missed=missed, passed=missed < 0.2)
+                seat = rng.choice([play["seat"] for play in duel["plays"] if play["result"] is None])
+                t.played(seat, misses=int(missed * 200), missed=missed, passed=missed < 0.2)
             else:
                 robot.move(t, duel["turn"], slow=seed % 5 == 0)
         assert t.duel["winner"] in (0, 1), seed
@@ -152,15 +209,21 @@ def duels(monkeypatch: pytest.MonkeyPatch):
 
 
 async def play_one(duel: live.Live) -> None:
-    if duel.duel["phase"] == "play":
-        playing = duel.duel["playing"]
-        user = duel.duel["players"][playing["seat"]]["id"]
-        await live.score_saved(
-            user, playing["beatmap"]["id"], [*playing["mods"], "CL"], {"great": 90, "miss": 4}, {"great": 100}, True, 5,
-        )
-    else:
+    """The next move by itself, or the map of a player and what the program has ready."""
+    seat = next((i for i in (0, 1) if duel.table.current(i) and duel.duel["players"][i]["id"] != 9), None)
+    if duel.duel["phase"] != "play":
         duel.deadline = 0
         duel.slow = [0, 0]
+        await live._tick(duel)
+    elif seat is not None:
+        play = duel.table.current(seat)
+        await live.score_saved(
+            duel.duel["players"][seat]["id"], play["beatmap"]["id"], [*play["mods"], "CL"],
+            {"great": 90, "miss": 4}, {"great": 100}, True, 5,
+        )
+    else:
+        while play := live._to_compute(duel):
+            await live.program_result(play["beatmap"]["id"], PROGRAM_PLAY, 0.02)
         await live._tick(duel)
 
 
@@ -184,19 +247,54 @@ async def test_two_players(duels):
     assert [slot["power"] for slot in seen["table"]] == [None] * 3 and len(seen["on_table"]) == 3
     with pytest.raises(NotAllowed):
         await live.move(7 - challenger, "pick", index=0)
+    boss = 7 - challenger
     await live.move(challenger, "pick", index=1)
-    seen = live.view(live.duel_of(challenger), 7 - challenger)
-    assert seen["playing"]["beatmap"]["id"] == 100 and seen["table"][1]["power"] is not None
+    assert live.view(live.duel_of(3), boss)["table"][1]["power"] is None  # not before both play
+    await live.move(boss, "pick", index=0)
+    seen = {user: live.view(live.duel_of(3), user) for user in (3, 4)}
+    first, second = seen[challenger]["playing"], seen[boss]["playing"]
+    assert first["beatmap"]["id"] == 100 and second["beatmap"]["id"] == 101 and not first["go"]
+    assert all(state["turn"] == state["seat"] and state["table"][1]["power"] is not None for state in seen.values())
+    # they start when both have their maps
+    await live.move(challenger, "ready")
+    assert not live.view(live.duel_of(3), challenger)["playing"]["go"]
+    await live.move(boss, "ready")
+    assert live.view(live.duel_of(3), challenger)["playing"]["go"]
     # another map, then other mods than asked for
     before = live.duel_of(3).revision
     await live.score_saved(challenger, 5, [], {"great": 1}, {"great": 1}, True, 5)
     await live.score_saved(challenger, 100, ["DT"], {"great": 1}, {"great": 1}, True, 5)
     assert live.duel_of(3).revision == before
     await live.score_saved(challenger, 100, [], {"great": 80, "miss": 2}, {"great": 100}, False, 5)
-    row = live.duel_of(3).maps[0]
+    # this one is done and sees what the other one plays
+    waiting = live.view(live.duel_of(3), challenger)
+    assert waiting["phase"] == "play" and waiting["turn"] == 1 and waiting["playing"]["beatmap"]["id"] == 101
+    assert not live.duel_of(3).maps and waiting["players"][0]["tilt"] == 0
     with pytest.raises(NotAllowed):
         await live.move(challenger, "give_up")
-    assert row["misses"] == 20 and row["missed"] == 0.2  # notes after the player left count too
+    await live.move(boss, "give_up")
+    mine, theirs = live.duel_of(3).maps
+    assert mine["misses"] == 20 and mine["missed"] == 0.2  # notes after the player left count too
+    assert mine["user_id"] == challenger and theirs["missed"] == 1.0 and theirs["score_id"] is None
+
+
+async def test_nobody_waits_for_ever(duels):
+    await live.join(3, "A", program=False)
+    await live.join(4, "B", program=False)
+    duel = live.duel_of(3)
+    while duel.duel["phase"] != "play":
+        await play_one(duel)
+    await live.move(3, "ready")
+    await live._tick(duel)
+    assert duel.went is None
+    duel.together_until = 0
+    await live._tick(duel)
+    assert duel.went is not None
+    seat = duel.seat_of(4)
+    await live.score_saved(3, duel.table.current(1 - seat)["beatmap"]["id"], [], {"great": 1}, {"great": 1}, True, 5)
+    duel.clocks[seat], duel.slow = 0, [0, 0]
+    await live._tick(duel)
+    assert duel.duel["round"] == 2 and duel.slow[seat] == 1
 
 
 async def test_with_the_program(duels):
@@ -208,16 +306,20 @@ async def test_with_the_program(duels):
         await live.join(4, "B", program=True)
     duel = live.duel_of(3)
     assert duel.duel["players"][1]["limit"] == rules.STORY_LIMITS[0]
-    for _ in range(100):
-        if duel.duel["phase"] == "play" and duel.duel["turn"] == rules.BOSS:
-            break
+    while duel.duel["phase"] != "play":
         await play_one(duel)
+    program = live.view(duel, 9)["playing"]
+    with pytest.raises(NotAllowed):
+        await live.program_result(1, PROGRAM_PLAY, 0.02)
     # she missed everything, which is normal for her
-    live.program_grade(0.02)
-    playing = duel.duel["playing"]
-    await live.score_saved(9, playing["beatmap"]["id"], playing["mods"], {"miss": 50}, {"great": 50}, False, 5)
-    played = [e for e in duel.duel["log"] if e["event"] == "played"][-1]
-    assert played["misses"] == 50 and played["missed"] == 0.02
+    await live.program_result(program["beatmap"]["id"], PROGRAM_PLAY, 0.02)
+    await live._tick(duel)
+    assert live.view(duel, 9)["playing"] is None and duel.duel["round"] == 1  # nobody is told yet
+    await play_one(duel)
+    await live._tick(duel)  # the player is done, so hers is known at once
+    last = [e for e in duel.duel["log"] if e["event"] == "played"][-1]
+    assert duel.duel["round"] == 2 and last["misses"] == 50 and last["missed"] == 0.02
+    assert duel.maps[-1]["missed"] == 1.0 and not duel.duel["players"][1]["cards"]
     monkey_slow = live.SLOW_MOVES
     live.SLOW_MOVES = 10**6
     try:
@@ -244,7 +346,7 @@ async def test_maps_which_were_taken_down_are_left_out(duels, monkeypatch):
     duel = live.duel_of(3)
     while duel.duel["phase"] != "play":
         await play_one(duel)
-    assert asked == [100, 101, 102] and duel.duel["playing"]["beatmap"]["set_id"] == 102
+    assert asked[:3] == [100, 101, 102] and duel.duel["plays"][0]["beatmap"]["set_id"] == 102
     live.close(3)
 
 
@@ -297,6 +399,7 @@ async def test_leaving_and_being_slow(duels):
     duel = live.duel_of(3)
     for _ in range(40):
         duel.deadline = 0
+        duel.clocks = [0, 0]
         await live._tick(duel)
     assert duel.duel["phase"] == "over"
 
@@ -321,6 +424,8 @@ async def test_the_api(client, fake_data, duels):
     assert (await client.get("/api/v2/tsg/duel", headers=headers)).json()["status"] == "none"
     refused = await client.post("/api/v2/tsg/duel/move", json={"action": "pick"}, headers=headers)
     assert refused.status_code == 409
-    assert (await client.post("/api/v2/tsg/duel", json={}, headers=headers)).json()["status"] == "waiting"
+    # a game which would wait for its turn
+    assert (await client.post("/api/v2/tsg/duel", json={}, headers=headers)).status_code == 409
+    assert (await client.post("/api/v2/tsg/duel", json={"together": True}, headers=headers)).json()["status"] == "waiting"
     assert (await client.delete("/api/v2/tsg/duel", headers=headers)).status_code == 204
     assert (await client.post("/api/v2/tsg/duel/here", json={"level": 1, "maps": []}, headers=headers)).status_code == 403
