@@ -530,3 +530,9 @@ async def test_the_api(client, fake_data, duels):
     assert (await client.post("/api/v2/tsg/duel", json={"together": True}, headers=headers)).json()["status"] == "waiting"
     assert (await client.delete("/api/v2/tsg/duel", headers=headers)).status_code == 204
     assert (await client.post("/api/v2/tsg/duel/here", json={"level": 1, "maps": []}, headers=headers)).status_code == 403
+
+
+def test_strong_maps_are_only_a_little_above_the_level():
+    stars = [rules.stars_for(power, 5.0) for power in (rules.BREATHER, *rules.POWERS, rules.WALL)]
+    assert stars == sorted(set(stars))
+    assert [round(one, 2) for one in (stars[1], stars[4], stars[7], stars[8])] == [4.4, 4.8, 5.2, 5.47]

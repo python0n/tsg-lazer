@@ -19,7 +19,7 @@ Duel = dict[str, Any]
 CHALLENGER, BOSS = 0, 1
 LIMIT = 40
 # what the boss of tsgsama can take, by how far the player got with her
-STORY_LIMITS = (35, 42, 48, 54)
+STORY_LIMITS = (32, 37, 42, 47)
 WINS_FOR_LEVEL = 3
 
 POWERS = (1, 2, 3, 4, 5, 6, 7)
@@ -540,5 +540,8 @@ class Table:
 
 def stars_for(power: int, level: float) -> float:
     """How many stars a map of this power has for a player of this level."""
+    # Everybody plays them once, without the retries and the choice the level comes from. That is why strong maps
+    # are only a little above it: +0.2 stars for 7 and +0.5 for 9, and the usual ones a little below.
+    above = (power - 4) * 0.2 if power <= 1 else -0.6 + (power - 1) * 0.8 / 6
     # half a star is a lot at two stars and little at seven
-    return max(0.8, level + (power - 4) * 0.2 * min(1.2, max(0.35, level / 5)))
+    return max(0.8, level + above * min(1.2, max(0.35, level / 5)))
