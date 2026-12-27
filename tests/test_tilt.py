@@ -192,7 +192,12 @@ def duels(monkeypatch: pytest.MonkeyPatch):
             return {"level": 5.0, "story": {"wins": 0, "losses": 0, "ghosts": {}, "offered": []}}
         if path == "duel_map":
             number = 100 + len(payload["without_sets"])
-            return {"map": {"id": number, "set_id": number, "total_length": 60, "diff": payload["stars"]}}
+            return {
+                "map": {
+                    "id": number, "set_id": number, "total_length": 60, "diff": payload["stars"], "cs": 4, "ar": 9, "od": 8,
+                    "title": "Secret",
+                },
+            }
         saved.append((path, payload))
         return {"id": 1}
 
@@ -241,10 +246,17 @@ async def test_two_players(duels):
     states = {user: (await live.state(user))["duel"] for user in (3, 4)}
     assert {states[3]["seat"], states[4]["seat"]} == {0, 1}
     challenger = next(user for user, state in states.items() if state["seat"] == 0)
+    seen = live.view(live.duel_of(challenger), challenger)
+    assert [slot["map"] for slot in seen["table"]] == [{"cs": 4, "ar": 9, "od": 8}] * 3  # and not which maps they are
     await live.move(challenger, "lock_in")
     seen = live.view(live.duel_of(challenger), challenger)
     # nobody is told what lies where
     assert [slot["power"] for slot in seen["table"]] == [None] * 3 and len(seen["on_table"]) == 3
+    assert not any(slot["map"] for slot in seen["table"])
+    table = live.duel_of(3).duel["table"]
+    table[1]["seen"].append(states[challenger]["seat"])
+    assert live.view(live.duel_of(3), challenger)["table"][1]["map"]["ar"] == 9
+    assert live.view(live.duel_of(3), 7 - challenger)["table"][1]["map"] is None
     with pytest.raises(NotAllowed):
         await live.move(7 - challenger, "pick", index=0)
     boss = 7 - challenger
@@ -253,7 +265,7 @@ async def test_two_players(duels):
     await live.move(boss, "pick", index=0)
     seen = {user: live.view(live.duel_of(3), user) for user in (3, 4)}
     first, second = seen[challenger]["playing"], seen[boss]["playing"]
-    assert first["beatmap"]["id"] == 100 and second["beatmap"]["id"] == 101 and not first["go"]
+    assert first["beatmap"] == table[1]["maps"][0]["map"] and second["beatmap"] == table[0]["maps"][1]["map"] and not first["go"]
     assert all(state["turn"] == state["seat"] and state["table"][1]["power"] is not None for state in seen.values())
     # they start when both have their maps
     await live.move(challenger, "ready")
@@ -263,12 +275,13 @@ async def test_two_players(duels):
     # another map, then other mods than asked for
     before = live.duel_of(3).revision
     await live.score_saved(challenger, 5, [], {"great": 1}, {"great": 1}, True, 5)
-    await live.score_saved(challenger, 100, ["DT"], {"great": 1}, {"great": 1}, True, 5)
+    mine = first["beatmap"]["id"]
+    await live.score_saved(challenger, mine, ["DT"], {"great": 1}, {"great": 1}, True, 5)
     assert live.duel_of(3).revision == before
-    await live.score_saved(challenger, 100, [], {"great": 80, "miss": 2}, {"great": 100}, False, 5)
+    await live.score_saved(challenger, mine, [], {"great": 80, "miss": 2}, {"great": 100}, False, 5)
     # this one is done and sees what the other one plays
     waiting = live.view(live.duel_of(3), challenger)
-    assert waiting["phase"] == "play" and waiting["turn"] == 1 and waiting["playing"]["beatmap"]["id"] == 101
+    assert waiting["phase"] == "play" and waiting["turn"] == 1 and waiting["playing"]["beatmap"] == second["beatmap"]
     assert not live.duel_of(3).maps and waiting["players"][0]["tilt"] == 0
     with pytest.raises(NotAllowed):
         await live.move(challenger, "give_up")
@@ -346,7 +359,24 @@ async def test_maps_which_were_taken_down_are_left_out(duels, monkeypatch):
     duel = live.duel_of(3)
     while duel.duel["phase"] != "play":
         await play_one(duel)
-    assert asked[:3] == [100, 101, 102] and duel.duel["plays"][0]["beatmap"]["set_id"] == 102
+    # two of the first ones were gone, and nobody gets them later
+    played = {slot["maps"][seat]["map"]["set_id"] for slot in duel.duel["table"] for seat in (0, 1) if slot["maps"][seat]}
+    assert len(asked) >= 5 and not played & set(asked[:2]) and set(asked[:2]) <= set(duel.sets)
+    live.close(3)
+
+
+async def test_a_changed_power_means_another_map(duels):
+    live.program_is_here(1.1, [5])
+    await live.join(3, "A", program=True)
+    duel = live.duel_of(3)
+    await live.move(3, "lock_in")
+    slot = duel.duel["table"][0]
+    before = slot["maps"][0]
+    slot["power"] = 5
+    duel.duel["players"][0]["cards"] = ["coin"]
+    await live.move(3, "card", index=0, target=0)
+    assert slot["maps"][0]["power"] == slot["power"] != 5 and slot["maps"][0]["map"] != before["map"]
+    assert live.view(duel, 3)["table"][0]["map"] is not None  # the one who tossed the coin knows
     live.close(3)
 
 

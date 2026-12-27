@@ -28,8 +28,8 @@ MOST_FOR_MISSES = 10
 HAND = 4
 TOTAL_TILT = 10  # this far over the limit
 
-# Seconds of all maps of a round, so that nobody waits long for the other one, and how often they come.
-LENGTHS = {(30, 60): 2, (61, 120): 3, (121, 180): 3, (181, 300): 2}
+# Seconds of all maps of a round and how often they come. A longer map is harder to play cleanly, so they are close.
+LENGTHS = {(30, 60): 2, (61, 120): 3, (121, 180): 3, (181, 240): 1, (241, 300): 1}
 
 # from this much tilt the cards work on the second and on the third level
 CARD_LEVELS = (0, 14, 27)
@@ -273,7 +273,7 @@ class Table:
             powers[powers.index(max(powers))] = BREATHER
         rng.shuffle(powers)
         self.duel["table"] = [
-            {"power": power, "state": "open", "by": None, "seen": [], "hyped": 1} for power in powers
+            {"power": power, "state": "open", "by": None, "seen": [], "hyped": 1, "maps": [None, None]} for power in powers
         ]
         self._phase("offer", CHALLENGER)
 

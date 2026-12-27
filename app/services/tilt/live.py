@@ -221,7 +221,7 @@ async def _start_story(user_id: int, name: str) -> None:
     challenger["limit"] += 2 * story["ghosts"].get("sleep", 0)
     boss["limit"] = STORY_LIMITS[level]
     boss["known"] = {}  # she has her rules, the cards are for the player
-    _begin(live)
+    await _begin(live)
 
 
 async def _start_pair(pair: list[tuple[int, str]]) -> None:
@@ -232,7 +232,7 @@ async def _start_pair(pair: list[tuple[int, str]]) -> None:
         _forget(live)
         raise
     live.levels = [player["level"] for player in players]
-    _begin(live)
+    await _begin(live)
 
 
 def _new(players: list[dict[str, Any]], levels: list[float], story: dict[str, Any] | None) -> Live:
@@ -251,8 +251,9 @@ def _forget(live: Live) -> None:
             del _of_user[player["id"]]
 
 
-def _begin(live: Live) -> None:
+async def _begin(live: Live) -> None:
     live.table.next_round()
+    await _find_maps(live)
     _set_clock(live, extra=8)  # the introduction
     live.touch()
 
@@ -288,33 +289,67 @@ def _go(live: Live) -> None:
         live.touch()
 
 
+def _map_of(slot: dict[str, Any], seat: int) -> dict[str, Any] | None:
+    """What this player would play on this place, when it is found already and the power is still the same."""
+    found = slot["maps"][seat]
+    return found["map"] if found is not None and found["power"] == slot["power"] else None
+
+
+async def _find_maps(live: Live) -> None:
+    """Maps for every place of the table, for the level of each player, before anybody takes them.
+
+    The challenger sees what they are like before agreeing to them, the boss only after that.
+    """
+    duel = live.duel
+    if duel["phase"] not in ("offer", "pick", "play"):
+        return
+    seats = (CHALLENGER,) if duel["phase"] == "offer" else (CHALLENGER, BOSS)
+    for _ in range(3):
+        missing = [
+            (slot, seat) for slot in duel["table"] for seat in seats
+            if slot["state"] != "gone" and slot["by"] in (None, seat) and _map_of(slot, seat) is None
+        ]
+        if not missing:
+            return
+        found = []
+        try:
+            for slot, seat in missing:
+                used = [m["map"]["set_id"] for s in duel["table"] for m in s["maps"] if m is not None]
+                only = {"only_maps": _program["maps"]} if duel["players"][seat].get("program") else {}
+                row = (
+                    await bancho_data.write(
+                        "duel_map", stars=stars_for(slot["power"], live.levels[seat]), length=duel["length"],
+                        without_sets=[*live.sets, *used][-200:], **only,
+                    )
+                )["map"]
+                if row is not None:
+                    slot["maps"][seat] = {"power": slot["power"], "map": row}
+                    found.append((slot, seat, row["set_id"]))
+        except bancho_data.BanchoUnavailable:
+            logger.error("no map for duel %s, bancho is not there", live.id)
+            return
+        there = await asyncio.gather(*(maps.can_be_downloaded(set_id) for _, _, set_id in found))
+        for (slot, seat, set_id), available in zip(found, there, strict=True):
+            if not available:
+                live.sets.append(set_id)  # taken down, so nobody could play it
+                slot["maps"][seat] = None
+        if len(found) < len(missing):
+            return
+
+
 async def _after_move(live: Live, *, extra: float = 0.0) -> None:
     """Everything which has to follow a move, with the lock of the duel taken."""
     duel = live.duel
-    while duel["phase"] == "play" and (play := next((p for p in duel["plays"] if "beatmap" not in p), None)):
-        row = None
-        try:
-            stars = stars_for(play["power"], live.levels[play["seat"]])
-            by_program = duel["players"][play["seat"]].get("program")
-            only = {"only_maps": _program["maps"]} if by_program else {}
-            for _ in range(3):
-                row = (
-                    await bancho_data.write(
-                        "duel_map", stars=stars, length=duel["length"], without_sets=live.sets[-200:], **only,
-                    )
-                )["map"]
-                if row is None or await maps.can_be_downloaded(row["set_id"]):
-                    break
-                live.sets.append(row["set_id"])  # taken down, so nobody could play it
-        except bancho_data.BanchoUnavailable:
-            logger.error("no map for duel %s, bancho is not there", live.id)
-        if row is None:
+    await _find_maps(live)
+    if duel["phase"] == "play":
+        for play in duel["plays"]:
+            play["beatmap"] = _map_of(duel["table"][play["map"]], play["seat"])
+        if any(play["beatmap"] is None for play in duel["plays"]):
             # it is nobody's fault, so nobody plays this round and every map counts as a decent play
             for unplayed in list(duel["plays"]):
                 live.table.played(unplayed["seat"], misses=1, missed=0.02, passed=True)
-            continue
-        live.sets.append(row["set_id"])
-        play["beatmap"] = row
+        else:
+            live.sets += [play["beatmap"]["set_id"] for play in duel["plays"]]
     _set_clock(live, extra=extra)
     if duel["phase"] == "over" and live.ended is None:
         live.ended = time.time()
@@ -466,9 +501,12 @@ async def _finish_map(
 
 def _slot(slot: dict[str, Any], seat: int) -> dict[str, Any]:
     open_ = slot["state"] in ("open", "revealed", "gone") or seat in slot["seen"]
+    found = _map_of(slot, seat) if open_ and slot["state"] in ("open", "covered") else None
     return {
         "state": slot["state"], "by": slot["by"], "power": slot["power"] if open_ else None,
         "hyped": slot["hyped"], "peeked": seat in slot["seen"],
+        # what this player would play, but not which map it is
+        "map": {name: found[name] for name in ("cs", "ar", "od")} if found is not None else None,
     }
 
 
@@ -684,7 +722,7 @@ def load_after_restart() -> int:
     path = _kept_file()
     try:
         # duels under older rules cannot be finished
-        kept = [Live(**row) for row in json.loads(path.read_text()) if "plays" in row["duel"]]
+        kept = [Live(**row) for row in json.loads(path.read_text()) if all("maps" in slot for slot in row["duel"].get("table", [{}]))]
     except FileNotFoundError:
         return 0
     except (OSError, ValueError, TypeError) as e:
