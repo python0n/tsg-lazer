@@ -99,7 +99,7 @@ async def _tell_processed(user_id: int, score_id: int, medals: list[dict]) -> No
 async def _tell_duel(user_id: int, beatmap_id: int, sent: ScoreSubmissionRequest, score_id: int | None) -> None:
     await duels.score_saved(
         user_id, beatmap_id, [mod.acronym for mod in sent.mods], sent.statistics, sent.maximum_statistics,
-        sent.passed, score_id, accuracy=sent.accuracy, max_combo=sent.max_combo,
+        sent.passed, score_id, accuracy=sent.accuracy, max_combo=sent.max_combo, rate=submission.steady_rate(sent.mods),
     )
 
 

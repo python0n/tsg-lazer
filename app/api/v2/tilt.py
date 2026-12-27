@@ -42,6 +42,8 @@ class Join(BaseModel):
     program: bool = False
     # games from before both played at the same time do not send it, and would wait for their turn
     together: bool = False
+    # and older ones do not know mods with a speed
+    rates: bool = False
 
 
 @router.post("/tsg/duel")
@@ -49,7 +51,7 @@ async def join(user: ActiveUser, sent: Join) -> dict:
     if not sent.together:
         raise _refused(NotAllowed("old_client"))
     try:
-        await live.join(user.id, user.username, program=sent.program)
+        await live.join(user.id, user.username, program=sent.program, rates=sent.rates)
     except NotAllowed as e:
         raise _refused(e) from e
     return await live.state(user.id)
@@ -105,6 +107,7 @@ class Here(BaseModel):
     maps: list[int] = Field(max_length=10_000)
     # it can also play as good as it was on each of these levels
     levels: list[Annotated[float, Field(ge=0, le=15)]] = Field(default=[], max_length=100)
+    rates: bool = False
 
 
 def _only_program(user: ActiveUser) -> None:
@@ -114,7 +117,7 @@ def _only_program(user: ActiveUser) -> None:
 
 @router.post("/tsg/duel/here", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(_only_program)])
 async def program_is_here(sent: Here) -> None:
-    live.program_is_here(sent.level, sent.maps, sent.levels)
+    live.program_is_here(sent.level, sent.maps, sent.levels, rates=sent.rates)
 
 
 class ProgramResult(BaseModel):

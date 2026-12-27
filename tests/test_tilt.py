@@ -121,12 +121,39 @@ def test_house_rules():
     bad = {"misses": 20, "missed": 0.08, "passed": True}
     assert gain("tax", **bad) == 14
     assert gain("double", **bad) == 20
-    assert gain("backwards", **bad) == 8
-    assert gain("backwards", **{**bad, "passed": False}) == 16
-    assert gain("three", misses=3, missed=0.01, passed=True) == 6
-    assert gain("three", **CLEAN) == 12
     assert gain("decree", seat=1, **bad) == 2
     assert gain("tax", power=rules.BREATHER, **CLEAN) == -3
+
+
+def test_fast_forward_needs_games_which_know_it():
+    t = table()
+    assert "fast" in t.house_rules()
+    t.player(0)["rates"] = False
+    assert "fast" not in t.house_rules()
+    t = table()
+    t.duel["rules"] = ["fast"]
+    t.lock_in(0)
+    for seat in (0, 1):
+        t.pick(seat, t.left()[0])
+    assert [(play["mods"], play["rate"]) for play in t.duel["plays"]] == [(["DT"], 1.2)] * 2
+
+
+def test_faster_maps_feel_harder():
+    beatmap = {"cs": 4, "ar": 9, "od": 8, "id": 1}
+    assert live._feels_like(beatmap, 1) == {"cs": 4, "ar": 9, "od": 8}
+    assert live._feels_like(beatmap, 1.2) == {"cs": 4, "ar": 9.7, "od": 8.9}
+    assert live._feels_like({**beatmap, "ar": 4}, 1.2)["ar"] == 5.7
+
+
+def test_missing_on_purpose_never_pays():
+    for rule in rules.HOUSE_RULES:
+        t = table()
+        t.lock_in(0)
+        set_powers(t, 6, 1, 1)
+        t.duel["rules"] = [rule]
+        for seat in (0, 1):
+            gained = [t.gain(seat, 0, misses=m, missed=m / 100, passed=True) for m in range(12)]
+            assert gained == sorted(gained)
 
 
 def test_boss_needs_more_during_last_call():
@@ -278,7 +305,13 @@ async def test_two_players(duels):
     mine = first["beatmap"]["id"]
     await live.score_saved(challenger, mine, ["DT"], {"great": 1}, {"great": 1}, True, 5)
     assert live.duel_of(3).revision == before
-    await live.score_saved(challenger, mine, [], {"great": 80, "miss": 2}, {"great": 100}, False, 5)
+    # with a speed of its own only that speed counts
+    play = live.duel_of(3).table.current(0)
+    play.update(mods=["DT"], rate=1.2)
+    for mods, rate in ([], 1.0), (["DT"], 1.5), (["DT"], None):
+        await live.score_saved(challenger, mine, mods, {"great": 1}, {"great": 1}, True, 5, rate=rate)
+    assert live.duel_of(3).revision == before and live.view(live.duel_of(3), challenger)["playing"]["rate"] == 1.2
+    await live.score_saved(challenger, mine, ["DT"], {"great": 80, "miss": 2}, {"great": 100}, False, 5, rate=1.2)
     # this one is done and sees what the other one plays
     waiting = live.view(live.duel_of(3), challenger)
     assert waiting["phase"] == "play" and waiting["turn"] == 1 and waiting["playing"]["beatmap"] == second["beatmap"]

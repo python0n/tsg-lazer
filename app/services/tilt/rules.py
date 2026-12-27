@@ -70,9 +70,7 @@ GHOST_LEVELS = 3
 
 HOUSE_RULES = (
     "double",  # powers and tokens count twice
-    "dark",  # everything with Flashlight
-    "backwards",  # misses are good, but the map has to be passed
-    "three",  # exactly three misses
+    "fast",  # everything a bit faster
     "breather",  # one of the maps is easy and takes tilt away
     "merciless",  # nothing weaker than 5
     "tax",  # each card costs a token
@@ -86,6 +84,7 @@ HOUSE_RULES = (
     "armageddon",  # only breathers and walls
 )
 LAST_CALL_OVER = 5
+FAST = 1.2  # speed of the maps
 RULE_EVERY = 2  # rounds, and it lasts for one
 CHANGE_RULE_COST = 2
 
@@ -114,7 +113,7 @@ def new_duel(players: list[dict[str, Any]], *, boss_limit: int = LIMIT) -> Duel:
     """`players`: the challenger and the boss, each with an id and a name.
 
     `known`: the cards a player can draw with their highest levels, everything when left out.
-    A player who knows none does not use cards.
+    A player who knows none does not use cards. `rates`: False when their game cannot change the speed.
     """
     return {
         "round": 0,
@@ -162,6 +161,11 @@ class Table:
 
     def player(self, seat: int) -> dict[str, Any]:
         return self.duel["players"][seat]
+
+    def house_rules(self) -> list[str]:
+        """Those both games can play."""
+        fast = all(player.get("rates", True) for player in self.duel["players"])
+        return [name for name in HOUSE_RULES if fast or name != "fast"]
 
     def note(self, event: str, seat: int | None = None, **more: Any) -> None:
         self.duel["log"].append({"round": self.duel["round"], "event": event, "seat": seat, **more})
@@ -217,7 +221,7 @@ class Table:
             player["gained"] = None
             player["shaky"] = max(0, player["shaky"] - 1)
         if duel["round"] >= 2 and duel["round"] % RULE_EVERY == 0:
-            duel["offered"] = self.rng.sample(HOUSE_RULES, 2)
+            duel["offered"] = self.rng.sample(self.house_rules(), 2)
             self._phase("announce", BOSS)
         else:
             self._pour()
@@ -247,7 +251,7 @@ class Table:
             raise NotAllowed("no_tokens")
         player["tokens"] -= self.change_rule_cost()
         old = self.duel["rules"].pop()
-        name = self.rng.choice([r for r in HOUSE_RULES if r != old])
+        name = self.rng.choice([r for r in self.house_rules() if r != old])
         self.duel["rules"].append(name)
         self.note("rule_changed", seat, rule=name)
 
@@ -418,7 +422,8 @@ class Table:
         for play in self.duel["plays"]:
             player = self.player(play["seat"])
             self.duel["table"][play["map"]]["state"] = "revealed"
-            play["mods"] = sorted({*player["mods"], *(["FL"] if self.rule("dark") else [])})
+            play["mods"] = sorted({*player["mods"], *(["DT"] if self.rule("fast") else [])})
+            play["rate"] = FAST if self.rule("fast") else 1
             player["mods"] = []
         self._phase("play", CHALLENGER)
 
@@ -434,11 +439,7 @@ class Table:
         """`missed`: the part of the notes of the map which were not hit, 0 to 1."""
         player, power = self.player(seat), self.power_of(index)
         for_misses = min(MOST_FOR_MISSES, int(missed * 100 + 0.5))
-        if self.rule("three"):
-            for_misses = min(MOST_FOR_MISSES, 2 * abs(misses - 3)) if passed else MOST_FOR_MISSES
-        elif self.rule("backwards"):
-            for_misses = MOST_FOR_MISSES - for_misses if passed else MOST_FOR_MISSES
-        elif misses == 0 and passed and power > 0:
+        if misses == 0 and passed and power > 0:
             power = power // 2  # a full combo is calming
         total = power + for_misses
         if player.pop("halved", False):

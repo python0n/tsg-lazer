@@ -30,6 +30,7 @@ from app.services.tilt import robot
 from app.services.tilt.rules import BOSS
 from app.services.tilt.rules import CARDS
 from app.services.tilt.rules import CHALLENGER
+from app.services.tilt.rules import FAST
 from app.services.tilt.rules import STORY_LIMITS
 from app.services.tilt.rules import WINS_FOR_LEVEL
 from app.services.tilt.rules import NotAllowed
@@ -95,7 +96,7 @@ _of_user: dict[int, int] = {}
 _waiting: dict[int, dict[str, Any]] = {}
 _waiting_changed = asyncio.Event()
 _program_seen = 0.0
-_program: dict[str, Any] = {"levels": [1.0], "maps": []}
+_program: dict[str, Any] = {"levels": [1.0], "maps": [], "rates": False}
 _numbers = {"duel": int(time.time()), "revision": int(time.time() * 1000)}
 
 
@@ -126,11 +127,11 @@ def program_id() -> int:
     return get_settings().duel_program_id
 
 
-def program_is_here(level: float, maps: list[int], levels: Sequence[float] = ()) -> None:
+def program_is_here(level: float, maps: list[int], levels: Sequence[float] = (), *, rates: bool = False) -> None:
     """The program says from time to time that it can play, and what it can play."""
     global _program_seen
     _program_seen = time.monotonic()
-    _program.update(levels=list(levels) or [level], maps=maps)
+    _program.update(levels=list(levels) or [level], maps=maps, rates=rates)
 
 
 def _program_level(player: float) -> float:
@@ -179,8 +180,8 @@ def _story_level(story: dict[str, Any]) -> int:
     return min(len(STORY_LIMITS) - 1, story["wins"] // WINS_FOR_LEVEL)
 
 
-async def join(user_id: int, name: str, *, program: bool) -> None:
-    """Waits for another player, or starts with the program at once."""
+async def join(user_id: int, name: str, *, program: bool, rates: bool = False) -> None:
+    """Waits for another player, or starts with the program at once. `rates`: the game knows mods with a speed."""
     if _busy(user_id):
         return
     close(user_id)
@@ -188,13 +189,13 @@ async def join(user_id: int, name: str, *, program: bool) -> None:
         if program_state() != "free":
             raise NotAllowed("program_busy" if program_state() == "busy" else "program_away")
         _waiting.pop(user_id, None)
-        await _start_story(user_id, name)
+        await _start_story({"id": user_id, "name": name, "rates": rates})
         return
-    _waiting[user_id] = {"name": name, "since": time.monotonic(), "seen": time.monotonic()}
+    _waiting[user_id] = {"name": name, "rates": rates, "since": time.monotonic(), "seen": time.monotonic()}
     others = [other for other in _waiting if other != user_id]
     if others:
         other = min(others, key=lambda i: _waiting[i]["since"])
-        pair = [(user_id, name), (other, _waiting[other]["name"])]
+        pair = [{"id": i, "name": _waiting[i]["name"], "rates": _waiting[i]["rates"]} for i in (user_id, other)]
         _waiting.pop(user_id)
         _waiting.pop(other)
         _rng.shuffle(pair)
@@ -202,13 +203,14 @@ async def join(user_id: int, name: str, *, program: bool) -> None:
     _wake_waiting()
 
 
-async def _start_story(user_id: int, name: str) -> None:
+async def _start_story(challenger: dict[str, Any]) -> None:
     # taken before the first wait, so two players cannot both get the program
     live = _new(
-        [{"id": user_id, "name": name}, {"id": program_id(), "name": "tsgsama", "program": True}], [0.0, 0.0], None,
+        [challenger, {"id": program_id(), "name": "tsgsama", "program": True, "rates": _program["rates"]}],
+        [0.0, 0.0], None,
     )
     try:
-        player = await bancho_data.write("duel_player", user_id=user_id)
+        player = await bancho_data.write("duel_player", user_id=challenger["id"])
     except BaseException:
         _forget(live)
         raise
@@ -224,10 +226,10 @@ async def _start_story(user_id: int, name: str) -> None:
     await _begin(live)
 
 
-async def _start_pair(pair: list[tuple[int, str]]) -> None:
-    live = _new([{"id": user_id, "name": name} for user_id, name in pair], [0.0, 0.0], None)
+async def _start_pair(pair: list[dict[str, Any]]) -> None:
+    live = _new(pair, [0.0, 0.0], None)
     try:
-        players = await asyncio.gather(*(bancho_data.write("duel_player", user_id=user_id) for user_id, _ in pair))
+        players = await asyncio.gather(*(bancho_data.write("duel_player", user_id=player["id"]) for player in pair))
     except BaseException:
         _forget(live)
         raise
@@ -444,6 +446,7 @@ def emote(user_id: int, name: str) -> None:
 async def score_saved(
     user_id: int, beatmap_id: int, mods: list[str], statistics: dict[str, int], maximum: dict[str, int],
     passed: bool, score_id: int | None, *, accuracy: float | None = None, max_combo: int | None = None,
+    rate: float | None = 1.0,
 ) -> None:
     """A play from the game; when it is the map of the duel, the duel goes on."""
     live = duel_of(user_id)
@@ -454,7 +457,7 @@ async def score_saved(
         play = live.table.current(seat)
         if (
             play is None or "beatmap" not in play or play["beatmap"]["id"] != beatmap_id
-            or set(mods) - {"CL", "TD"} != set(play["mods"])
+            or set(mods) - {"CL", "TD"} != set(play["mods"]) or abs((rate or 0) - play.get("rate", 1)) > 0.005
         ):
             return
         judged = sum(statistics.get(result) or 0 for result in MAIN_RESULTS)
@@ -499,14 +502,24 @@ async def _finish_map(
 # --- what a player sees --------------------------------------------------------------
 
 
-def _slot(slot: dict[str, Any], seat: int) -> dict[str, Any]:
+def _feels_like(beatmap: dict[str, Any], rate: float) -> dict[str, float]:
+    """CS, AR and OD at this speed."""
+    ar, od = beatmap["ar"], beatmap["od"]
+    if rate != 1:
+        seen = (1800 - 120 * ar if ar < 5 else 1950 - 150 * ar) / rate
+        ar = round((1800 - seen) / 120 if seen > 1200 else (1950 - seen) / 150, 1)
+        od = round((80 - (80 - 6 * od) / rate) / 6, 1)
+    return {"cs": beatmap["cs"], "ar": ar, "od": od}
+
+
+def _slot(live: Live, slot: dict[str, Any], seat: int) -> dict[str, Any]:
     open_ = slot["state"] in ("open", "revealed", "gone") or seat in slot["seen"]
     found = _map_of(slot, seat) if open_ and slot["state"] in ("open", "covered") else None
     return {
         "state": slot["state"], "by": slot["by"], "power": slot["power"] if open_ else None,
         "hyped": slot["hyped"], "peeked": seat in slot["seen"],
         # what this player would play, but not which map it is
-        "map": {name: found[name] for name in ("cs", "ar", "od")} if found is not None else None,
+        "map": _feels_like(found, FAST if live.table.rule("fast") else 1) if found is not None else None,
     }
 
 
@@ -540,7 +553,7 @@ def _playing(live: Live, seat: int) -> dict[str, Any] | None:
     if play is None or "beatmap" not in play:
         return None
     return {
-        **{name: play[name] for name in ("map", "seat", "power", "mods", "beatmap")},
+        **{name: play[name] for name in ("map", "seat", "power", "mods", "beatmap")}, "rate": play.get("rate", 1),
         "added": live.table.power_of(play["map"]), "go": live.went is not None,
     }
 
@@ -569,7 +582,7 @@ def view(live: Live, user_id: int) -> dict[str, Any]:
         "seconds": _seconds(live, seat),
         "length": duel["length"],
         "players": [_player(live, i, seat) for i in (CHALLENGER, BOSS)],
-        "table": [_slot(slot, seat) for slot in duel["table"]],
+        "table": [_slot(live, slot, seat) for slot in duel["table"]],
         "on_table": duel.get("on_table", []) if duel["phase"] not in ("announce", "accept", "offer") else [],
         "rules": duel["rules"],
         "offered": duel["offered"] if seat == BOSS else [],
@@ -676,7 +689,7 @@ async def _send_program() -> None:
     if not late or program_state() != "free":
         return
     try:
-        await join(late[0], _waiting[late[0]]["name"], program=True)
+        await join(late[0], _waiting[late[0]]["name"], program=True, rates=_waiting[late[0]]["rates"])
     except (NotAllowed, bancho_data.BanchoUnavailable) as e:
         logger.warning("the program did not come: %r", e)
     _wake_waiting()
