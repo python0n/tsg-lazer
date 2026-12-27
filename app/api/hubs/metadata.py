@@ -59,7 +59,10 @@ user_connections: dict[int, str] = {}  # user_id -> connection_id
 
 # players of stable (and of the chat on the website), as bancho told last time
 elsewhere: dict[int, UserPresence] = {}
-SYNC_SECONDS = 5
+SYNC_SECONDS = 2
+# not more often than this when players do something here
+SYNC_PAUSE = 0.5
+_changed = asyncio.Event()
 
 
 @router.post("/metadata/negotiate")
@@ -84,6 +87,8 @@ async def _broadcast_presence_update(
     if status is not None:
         presence_data = UserPresence(activity=activity, status=status).to_msgpack()
 
+    if user_id in user_connections or presence_data is None:
+        _changed.set()
     for conn in list(connections.values()):
         try:
             if conn.watching_presence:
@@ -228,7 +233,13 @@ async def keep_in_sync() -> None:
     """Runs as long as the server does."""
     quiet = False
     while True:
-        await asyncio.sleep(SYNC_SECONDS)
+        # what happens here is known in stable and on the website at once, the other way it has to be asked for
+        await asyncio.sleep(SYNC_PAUSE)
+        try:
+            await asyncio.wait_for(_changed.wait(), SYNC_SECONDS - SYNC_PAUSE)
+        except TimeoutError:
+            pass
+        _changed.clear()
         if quiet and not user_connections:
             continue  # bancho knows there is nobody here
         try:

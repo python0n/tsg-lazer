@@ -51,6 +51,9 @@ class Look(BaseModel):
     hit_error_meter: bool | None = None
     aim_error_meter: bool | None = None
     hit_counter: bool | None = None
+    # only in osu!mania
+    scroll_speed: float | None = Field(None, ge=1, le=40)
+    scroll_up: bool | None = None
 
 
 def _folder() -> Path:
