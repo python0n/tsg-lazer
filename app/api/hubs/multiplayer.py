@@ -117,7 +117,10 @@ async def _invite(user_id: int, other_id: int) -> None:
             await room.invite(user_id, other_id)
         return
     if other_id not in _connections:
-        raise HubError("This player is not in TSG Lazer right now.")
+        raise HubError(
+            "This player is not in TSG Lazer right now, and this room is only for TSG Lazer. "
+            "Make a room with \"Stable and lazer\" to invite players of stable.",
+        )
     if any(row["target_id"] == user_id for row in await bancho_data.blocks(other_id)):
         raise HubError("Cannot perform action due to user being blocked.")  # translated by the client
     now = time.monotonic()
