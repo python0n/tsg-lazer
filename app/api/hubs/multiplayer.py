@@ -20,6 +20,7 @@ from app.api.hubs.base import authenticate
 from app.api.hubs.base import handle_handshake
 from app.api.hubs.base import negotiate
 from app.api.hubs.base import run_message_loop
+from app.api.v2.notifications import send_to
 from app.protocol.enums import MultiplayerUserState
 from app.protocol.models import APIMod
 from app.protocol.models import BeatmapAvailability
@@ -29,6 +30,7 @@ from app.protocol.models import MultiplayerRoomSettings
 from app.protocol.serialization import pack_completion
 from app.protocol.serialization import pack_invocation
 from app.services import bancho_data
+from app.services import chat
 from app.services import maps
 from app.services import rooms
 from app.services import shared_rooms
@@ -116,17 +118,16 @@ async def _invite(user_id: int, other_id: int) -> None:
         async with room.lock:
             await room.invite(user_id, other_id)
         return
-    if other_id not in _connections:
-        raise HubError(
-            "This player is not in TSG Lazer right now, and this room is only for TSG Lazer. "
-            "Make a room with \"Stable and lazer\" to invite players of stable.",
-        )
     if any(row["target_id"] == user_id for row in await bancho_data.blocks(other_id)):
         raise HubError("Cannot perform action due to user being blocked.")  # translated by the client
     now = time.monotonic()
     if now - _invited.get((user_id, other_id), -INVITE_PAUSE) < INVITE_PAUSE:
         raise HubError("You have just invited this player.")
     _invited[user_id, other_id] = now
+    if other_id not in _connections:
+        if reason := await chat.invite_from_stable(room, user_id, other_id, send_to):
+            raise HubError(reason)
+        return
     await _send(other_id, "Invited", [user_id, room.id, room.settings.password])
 
 

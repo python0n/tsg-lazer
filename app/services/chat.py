@@ -127,13 +127,35 @@ async def send_to_room(
     )
     if "refused" in answer:
         return answer["refused"]
-    new = message(answer["message"], room.data.channel_id)
+    return await _show(room, answer["message"], deliver)
+
+
+async def _show(
+    room: Room, row: dict, deliver: Callable[[int, dict], Awaitable[None]],
+) -> dict:
+    new = message(row, room.data.channel_id)
     room.messages = [*room.messages[-99:], new]
     for user in list(room.users):
         await deliver(user.user_id, {
             "event": "chat.message.new", "data": {"messages": [new], "users": [new["sender"]]},
         })
     return new
+
+
+async def invite_from_stable(
+    room: Room, user_id: int, other_id: int, deliver: Callable[[int, dict], Awaitable[None]],
+) -> str | None:
+    """
+    Somebody who is not in lazer can't come to a room only for lazer: BanchoBot tells them why,
+    and the room too. Returns why it was not possible even to tell.
+    """
+    answer = await bancho_data.write(
+        "invite_only_lazer", user_id=user_id, target_id=other_id, name=room.settings.name[:100],
+    )
+    if "refused" in answer:
+        return answer["refused"]
+    await _show(room, answer["message"], deliver)
+    return None
 
 
 def room_channel(room: Room) -> dict:

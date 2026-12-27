@@ -219,6 +219,16 @@ class FrameHeader:
     pauses: list[int] | None = None
     # only in the client of TSG: the score as stable counts it
     stable_score: int | None = None
+    # also only there, for players of stable; it is not sent to other clients
+    health: float | None = None
+    failed: bool = False
+
+    @property
+    def hp(self) -> int:
+        """Health like in the frames of stable, full when the client does not send it."""
+        if self.failed:
+            return 0
+        return 200 if self.health is None else round(200 * min(max(self.health, 0.0), 1.0))
 
     def to_msgpack(self) -> list:
         """Serialize to MessagePack array format."""
@@ -257,6 +267,8 @@ class FrameHeader:
                 total_score_without_mods=data[8] if len(data) > 8 else None,
                 pauses=data[9] if len(data) > 9 else None,
                 stable_score=data[10] if len(data) > 10 else None,
+                health=data[11] if len(data) > 11 else None,
+                failed=bool(data[12]) if len(data) > 12 else False,
             )
         stats_data = data.get("statistics") or {}
         sps_data = data.get("scoreProcessorStatistics") or data.get("score_processor_statistics")

@@ -114,6 +114,7 @@ class SharedRoom(Room):
         self.finished = state["finished"]
         self._loading: asyncio.Task | None = None
         self._frames: dict[int, tuple[float, dict | None]] = {}
+        self._failed: set[int] = set()
 
     # --- the picture from bancho ---
 
@@ -298,6 +299,7 @@ class SharedRoom(Room):
     async def _load_game(self) -> None:
         self.skipped = False
         self._frames.clear()
+        self._failed.clear()
         for user in self.users:
             user.voted_to_skip_intro = False
         await self._set_room_state(RoomState.WAITING_FOR_LOAD)
@@ -424,9 +426,16 @@ class SharedRoom(Room):
                     header.total_score if header.stable_score is None else header.stable_score,
                     2**31 - 1,
                 ),
-                "combo": min(header.combo, 65535), "max_combo": min(header.max_combo, 65535), "hp": 200,
+                "combo": min(header.combo, 65535), "max_combo": min(header.max_combo, 65535),
+                "hp": header.hp,
             },
         }
+        if header.failed and user_id not in self._failed:
+            # told at once, as stable does; the play goes on to the end
+            self._frames[user_id] = (time.monotonic(), None)
+            await bancho_data.write("room_frame", **frame)
+            await self.failed(user_id)
+            return
         now = time.monotonic()
         if now - sent < FRAMES_EVERY:
             self._frames[user_id] = (sent, frame)
@@ -540,6 +549,9 @@ class SharedRoom(Room):
 
     async def failed(self, user_id: int) -> None:
         """For the results in the room; the end of the match may be faster, then nothing is lost."""
+        if user_id in self._failed:
+            return
+        self._failed.add(user_id)
         async with self.lock:
             try:
                 await self._do(user_id, "failed")

@@ -218,7 +218,7 @@ def _pass_on(host: int, action: str, bundle: FrameDataBundle | None = None) -> N
             "score": {
                 **{name: min(count, 65535) for name, count in counts.items()},
                 "total": min(total, 2**31 - 1), "combo": min(header.combo, 65535),
-                "max_combo": min(header.max_combo, 65535), "hp": 200,
+                "max_combo": min(header.max_combo, 65535), "hp": header.hp,
             },
         })
     except asyncio.QueueFull:

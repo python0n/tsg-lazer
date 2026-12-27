@@ -1,6 +1,7 @@
 """Rooms of stable in lazer: pictures from bancho become events of the lazer client."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,6 +11,8 @@ from app.protocol.enums import MultiplayerRoomState as RoomState
 from app.protocol.enums import MultiplayerUserState as State
 from app.protocol.models import APIMod
 from app.protocol.models import BeatmapAvailability
+from app.protocol.models import FrameDataBundle
+from app.protocol.models import FrameHeader
 from app.protocol.models import MultiplayerPlaylistItem as Item
 from app.protocol.serialization import pack_completion
 from app.services import bancho_data
@@ -251,3 +254,66 @@ async def test_end_of_room(bancho):
     await shared_rooms.on_gone(7)
     assert bancho.heard(2, "UserKicked") and rooms.room_of(2) is None and not rooms.open_rooms()
     assert room.data.state == RoomState.CLOSED
+
+
+async def test_failing(bancho):
+    """Health and failing get to stable at once, and the play goes on."""
+    bancho.sit(1, 3)
+    room = await _join(bancho, 2)
+    room.data.state = RoomState.PLAYING
+
+    def frame(health=None, failed=False):
+        return FrameDataBundle(header=FrameHeader(total_score=100, health=health, failed=failed), frames=[])
+
+    def sent():
+        return [p["score"]["hp"] for path, p in bancho.asked if path == "room_frame"]
+
+    await room.lazer_frame(2, frame())
+    assert sent() == [200]  # an older client
+    room._frames.clear()
+    await room.lazer_frame(2, frame(0.5))
+    await room.lazer_frame(2, frame(0.4))
+    assert sent() == [200, 100]  # not that often
+    await room.lazer_frame(2, frame(0.0, failed=True))
+    assert sent() == [200, 100, 0]
+    room._frames.clear()
+    await room.lazer_frame(2, frame(0.0, failed=True))
+    await room.failed(2)  # also with the score
+    assert sent() == [200, 100, 0, 0]
+    assert [p["action"] for path, p in bancho.asked if path == "room_do"].count("failed") == 1
+
+
+async def test_invite_of_stable_to_a_room_of_lazer(monkeypatch):
+    from app.services import chat
+
+    told, asked = [], []
+    refused = {}
+
+    async def write(path, **p):
+        asked.append((path, p))
+        return refused or {"message": {
+            "id": 5, "action": False, "text": "only TSG Lazer",
+            "sender": {"id": 1, "name": "BanchoBot", "country": "xx", "priv": 1},
+        }}
+
+    async def deliver(user_id, event):
+        told.append((user_id, event["data"]["messages"][0]["content"]))
+
+    monkeypatch.setattr(bancho_data, "write", write)
+    room = SimpleNamespace(
+        settings=SimpleNamespace(name="x"), data=SimpleNamespace(channel_id=9), messages=[],
+        users=[SimpleNamespace(user_id=2), SimpleNamespace(user_id=4)],
+    )
+    assert await chat.invite_from_stable(room, 2, 3, deliver) is None
+    assert asked == [("invite_only_lazer", {"user_id": 2, "target_id": 3, "name": "x"})]
+    assert told == [(2, "only TSG Lazer"), (4, "only TSG Lazer")] and len(room.messages) == 1
+    refused["refused"] = "This player is not online."
+    assert await chat.invite_from_stable(room, 2, 3, deliver) == "This player is not online."
+    assert len(told) == 2
+
+
+def test_health_in_frames():
+    old = FrameHeader(total_score=1).to_msgpack()
+    assert FrameHeader.from_msgpack(old).hp == 200
+    assert FrameHeader.from_msgpack([*old, 0.25, False]).hp == 50
+    assert FrameHeader.from_msgpack([*old, 0.25, True]).hp == 0
