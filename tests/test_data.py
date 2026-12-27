@@ -202,3 +202,26 @@ async def test_cheat_rankings(client, fake_data):
     user = (await client.get("/api/v2/users/3/mania?variant=cheat")).json()
     assert (user["tsg_variant"], user["playmode"], user["statistics"]["pp"]) == ("cheat", "mania", 0)
     assert (await client.get("/api/v2/users/3/scores/best?mode=mania&variant=cheatrelax")).json() == []
+
+
+async def test_seasons(client, monkeypatch, fake_data):
+    asked = []
+    every = [{"number": 1, "now": True}, {"number": 0, "now": False}]
+    row = {
+        "player_id": 5, "name": "Somebody", "country": "pl", "pp": 1234, "acc": 98.5, "plays": 7,
+        **dict.fromkeys(("tscore", "rscore", "playtime", "max_combo", "xh_count", "x_count", "sh_count", "s_count", "a_count"), 1),
+    }
+
+    async def lazer(path, **p):
+        asked.append((path, p))
+        if p["kind"] == "tilt":
+            return {"seasons": every, "season": 1, "rows": [{"id": 5, "name": "Somebody", "country": "pl", "nerves": 60, "won": 2, "lost": 1}]}
+        return {"seasons": every, "season": p["season"] or 0, "rows": [row]}
+
+    monkeypatch.setattr(bancho_data, "_lazer", lazer)
+    r = (await client.get("/api/v2/rankings/osu/cheat?season=0")).json()
+    assert r["tsg_season"] == 0 and len(r["tsg_seasons"]) == 2 and r["ranking"][0]["pp"] == 1234
+    assert asked[0] == ("season_ranking", {"kind": "cheat", "season": 0, "mode": 12, "limit": 51, "offset": 0})
+    assert "tsg_season" not in (await client.get("/api/v2/rankings/osu/performance")).json()
+    ranking = await bancho_data.tilt_ranking(None)
+    assert ranking["ranking"][0]["user"]["username"] == "Somebody" and ranking["season"] == 1

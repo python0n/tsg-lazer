@@ -398,6 +398,44 @@ async def test_maps_which_were_taken_down_are_left_out(duels, monkeypatch):
     live.close(3)
 
 
+async def test_no_map_of_that_length_for_the_program(duels, monkeypatch):
+    """She gets a shorter one, and when there is nothing at all nobody gets tilt for a round without playing."""
+    real, longest = bancho_data.write, [240]
+
+    async def write(path, **p):
+        if path == "duel_map" and "only_maps" in p and p["length"][0] > longest[0]:
+            return {"map": None}
+        return await real(path, **p)
+
+    monkeypatch.setattr(bancho_data, "write", write)
+    live.program_is_here(1.1, [5])
+    await live.join(3, "A", program=True)
+    duel = live.duel_of(3)
+    duel.duel["length"] = [241, 300]
+    while duel.duel["phase"] != "play":
+        await play_one(duel)
+    assert all(play["beatmap"] for play in duel.duel["plays"])
+    shown = duel.duel["log"][-1]
+    assert shown["event"] == "reveal" and {play["seat"] for play in shown["plays"]} == {0, 1}
+    assert shown["plays"][0]["beatmap"]["title"] == "Secret"
+    assert [e["seat"] for e in duel.duel["log"] if e["event"] == "took"] == [0, 1]
+
+    longest[0] = 0
+    round_ = duel.duel["round"]
+    while duel.duel["round"] == round_:
+        await play_one(duel)
+    told = [e for e in duel.duel["log"] if e["round"] == round_ and e["event"] in ("results", "played")]
+    assert [e["event"] for e in told] == ["results", "played", "played"]
+    assert [play["gained"] for play in told[0]["plays"]] == [e["gained"] for e in told[1:]]
+    assert told[0]["plays"][0]["misses"] == 10 and told[0]["plays"][0]["beatmap"]["title"] == "Secret"
+    tilt = [player["tilt"] for player in duel.duel["players"]]
+    while duel.duel["log"][-1]["event"] != "again":
+        await play_one(duel)
+    assert [player["tilt"] for player in duel.duel["players"]] == tilt
+    assert duel.duel["phase"] == "offer" and duel.duel["round"] == round_ + 1
+    live.close(3)
+
+
 async def test_a_changed_power_means_another_map(duels):
     live.program_is_here(1.1, [5])
     await live.join(3, "A", program=True)

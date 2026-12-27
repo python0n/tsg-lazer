@@ -17,6 +17,7 @@ async def get_rankings(
     ranking_type: str,
     country: str | None = Query(None, min_length=2, max_length=2),
     page: int = Query(1, ge=1, le=10_000),
+    season: int | None = Query(None, ge=0, le=100_000),
     cursor_page: int | None = Query(None, alias="cursor[page]", ge=1, le=10_000),
 ) -> dict:
     ruleset = data.ruleset_id(mode)
@@ -31,4 +32,4 @@ async def get_rankings(
             return {"ranking": [], "cursor": None, "total": 0}
         ruleset = mode_id
     sort = "rscore" if ranking_type == "score" else "pp"
-    return await data.rankings(ruleset, sort, cursor_page or page, PAGE_SIZE, country)
+    return await data.rankings(ruleset, sort, cursor_page or page, PAGE_SIZE, country, season)

@@ -215,8 +215,7 @@ class Table:
         duel["round"] += 1
         duel["changes"] = 0
         duel["rules"] = []
-        lengths = [length for length in LENGTHS if list(length) != duel["length"]]
-        duel["length"] = list(self.rng.choices(lengths, [LENGTHS[length] for length in lengths])[0])
+        self._choose_length()
         for player in duel["players"]:
             player["gained"] = None
             player["shaky"] = max(0, player["shaky"] - 1)
@@ -225,6 +224,10 @@ class Table:
             self._phase("announce", BOSS)
         else:
             self._pour()
+
+    def _choose_length(self) -> None:
+        lengths = [length for length in LENGTHS if list(length) != self.duel["length"]]
+        self.duel["length"] = list(self.rng.choices(lengths, [LENGTHS[length] for length in lengths])[0])
 
     def announce(self, seat: int, name: str) -> None:
         """The boss chooses one of two rules."""
@@ -406,6 +409,7 @@ class Table:
     def _take(self, index: int, seat: int) -> None:
         slot = self.duel["table"][index]
         slot["state"], slot["by"] = "taken", seat
+        self.note("took", seat, map=index)
         self.duel["plays"].append({"map": index, "seat": seat, "power": slot["power"], "mods": [], "result": None})
 
     def _after_pick(self) -> None:
@@ -426,6 +430,13 @@ class Table:
             play["rate"] = FAST if self.rule("fast") else 1
             player["mods"] = []
         self._phase("play", CHALLENGER)
+
+    def pour_again(self) -> None:
+        """There is no map to play for somebody, so new ones come and nobody gets any tilt."""
+        self.duel["plays"] = []
+        self._choose_length()
+        self.note("again")
+        self._pour()
 
     def power_of(self, index: int) -> int:
         """What the map adds before misses."""

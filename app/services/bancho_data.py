@@ -328,6 +328,7 @@ def score(row: dict, beatmap_id: int, *, user: dict | None = None) -> dict:
         "processed": True,
         "has_replay": row.get("has_replay", False),
         "pinned": bool(row.get("pinned")),
+        "tsg_season": row.get("season"),
         "mods": mods(row["mods"], row.get("lazer_mods")),
         "statistics": stats,
         "maximum_statistics": maximum,
@@ -795,11 +796,22 @@ async def map_scores(
     }
 
 
-async def rankings(mode: int, sort: str, page: int, size: int, country: str | None) -> dict:
+async def rankings(
+    mode: int, sort: str, page: int, size: int, country: str | None, season: int | None = None,
+) -> dict:
+    """`season`: only for modes with cheats, the one which is on when it is left out."""
     params = {"sort": sort, "mode": mode, "limit": size + 1, "offset": (page - 1) * size}
+    rows, seasons = None, {}
+    if mode >= 12:
+        answer = await _lazer(
+            "season_ranking", kind="cheat", season=season, mode=mode, limit=size + 1, offset=params["offset"],
+        )
+        if "rows" in answer:
+            rows, seasons = answer["rows"], {"tsg_seasons": answer["seasons"], "tsg_season": answer["season"]}
     if country:
         params["country"] = country.lower()
-    rows = (await _v1("get_leaderboard", **params) or {}).get("leaderboard", [])
+    if rows is None:
+        rows = (await _v1("get_leaderboard", **params) or {}).get("leaderboard", [])
     ranking = []
     for position, row in enumerate(rows[:size], start=(page - 1) * size + 1):
         entry = statistics({**row, "rank": position}, mode)
@@ -812,6 +824,21 @@ async def rankings(mode: int, sort: str, page: int, size: int, country: str | No
         "ranking": ranking,
         "cursor": {"page": page + 1} if more else None,
         "total": (page - 1) * size + len(rows),
+        **seasons,
+    }
+
+
+async def tilt_ranking(season: int | None) -> dict:
+    answer = await _lazer("season_ranking", kind="tilt", season=season)
+    return {
+        "seasons": answer["seasons"], "season": answer["season"],
+        "ranking": [
+            {
+                "user": user_compact(row["id"], row["name"], row["country"]),
+                "nerves": row["nerves"], "won": row["won"], "lost": row["lost"],
+            }
+            for row in answer["rows"]
+        ],
     }
 
 

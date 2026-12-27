@@ -38,6 +38,12 @@ async def duel_player(user: ActiveUser) -> dict:
     return player | {"limits": list(STORY_LIMITS), "wins_for_level": WINS_FOR_LEVEL}
 
 
+@router.get("/tsg/duel/ranking")
+async def duel_ranking(user: ActiveUser, season: int | None = Query(None, ge=0, le=100_000)) -> dict:
+    """Nerves of the season which is on, or of one of the past ones."""
+    return await bancho_data.tilt_ranking(season)
+
+
 class Join(BaseModel):
     program: bool = False
     # games from before both played at the same time do not send it, and would wait for their turn

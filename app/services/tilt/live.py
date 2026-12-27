@@ -51,6 +51,11 @@ PROGRAM_COMES = 25.0  # when nobody else does
 STOPPED_WAITING = 40.0  # without a request the player is not in the queue any more
 PROGRAM_IS_THERE = 45.0
 LONGEST_ANSWER = 25.0
+TO_READ = 5  # how both did
+TO_REVEAL = 4  # to see what everybody took
+REVEALED = ("id", "set_id", "artist", "title", "version", "diff", "total_length")
+# when there is nothing that long the program can play, or nothing at all
+OTHER_LENGTHS = ((121, 300), (30, 300))
 EMOTES = ("poke", "laugh", "cry", "rage", "clap")
 
 
@@ -318,12 +323,16 @@ async def _find_maps(live: Live) -> None:
             for slot, seat in missing:
                 used = [m["map"]["set_id"] for s in duel["table"] for m in s["maps"] if m is not None]
                 only = {"only_maps": _program["maps"]} if duel["players"][seat].get("program") else {}
-                row = (
-                    await bancho_data.write(
-                        "duel_map", stars=stars_for(slot["power"], live.levels[seat]), length=duel["length"],
-                        without_sets=[*live.sets, *used][-200:], **only,
-                    )
-                )["map"]
+                row = None
+                for length in (duel["length"] or OTHER_LENGTHS[-1], *OTHER_LENGTHS):
+                    row = (
+                        await bancho_data.write(
+                            "duel_map", stars=stars_for(slot["power"], live.levels[seat]), length=length,
+                            without_sets=[*live.sets, *used][-200:], **only,
+                        )
+                    )["map"]
+                    if row is not None:
+                        break
                 if row is not None:
                     slot["maps"][seat] = {"power": slot["power"], "map": row}
                     found.append((slot, seat, row["set_id"]))
@@ -347,11 +356,19 @@ async def _after_move(live: Live, *, extra: float = 0.0) -> None:
         for play in duel["plays"]:
             play["beatmap"] = _map_of(duel["table"][play["map"]], play["seat"])
         if any(play["beatmap"] is None for play in duel["plays"]):
-            # it is nobody's fault, so nobody plays this round and every map counts as a decent play
-            for unplayed in list(duel["plays"]):
-                live.table.played(unplayed["seat"], misses=1, missed=0.02, passed=True)
+            logger.error("duel %s has no map for somebody", live.id)
+            live.table.pour_again()
+            await _find_maps(live)
         else:
             live.sets += [play["beatmap"]["set_id"] for play in duel["plays"]]
+            live.table.note("reveal", plays=[
+                {
+                    "seat": play["seat"], "map": play["map"], "power": play["power"],
+                    "beatmap": _revealed(play),
+                }
+                for play in duel["plays"]
+            ])
+            extra += TO_REVEAL
     _set_clock(live, extra=extra)
     if duel["phase"] == "over" and live.ended is None:
         live.ended = time.time()
@@ -470,6 +487,28 @@ async def score_saved(
         live.slow[seat] = 0
 
 
+def _revealed(play: dict[str, Any]) -> dict[str, Any]:
+    return {name: play["beatmap"].get(name) for name in REVEALED}
+
+
+def _tell_results(live: Live, settled: list[dict[str, Any]], round_: int) -> None:
+    """How both did, before what it means for their tilt."""
+    log = live.duel["log"]
+    first = next(i for i, e in enumerate(log) if e["event"] == "played" and e["round"] == round_)
+    log.insert(first, {
+        "round": round_, "event": "results", "seat": None,
+        "plays": [
+            {
+                "seat": play["seat"], "map": play["map"], "power": play["power"], "gained": play["gained"],
+                "hit": play["hit"], "misses": play["result"]["misses"], "passed": play["result"]["passed"],
+                "accuracy": play["sent"]["accuracy"], "max_combo": play["sent"]["max_combo"],
+                "mods": play["mods"], "beatmap": _revealed(play),
+            }
+            for play in settled
+        ],
+    })
+
+
 async def _finish_map(
     live: Live, seat: int, *, misses: int, missed: float, passed: bool, score_id: int | None = None,
     accuracy: float | None = None, max_combo: int | None = None, grade: float | None = None,
@@ -486,6 +525,7 @@ async def _finish_map(
         _start_clock(live, seat)
         live.touch()
         return
+    _tell_results(live, settled, round_)
     live.maps += [
         {
             "user_id": players[done["seat"]]["id"], "hit_user_id": players[done["hit"]]["id"],
@@ -496,7 +536,7 @@ async def _finish_map(
         for done in settled
     ]
     # the results are shown before the next move
-    await _after_move(live, extra=4 + 2 * len(settled))
+    await _after_move(live, extra=TO_READ + 4 + 2 * len(settled))
 
 
 # --- what a player sees --------------------------------------------------------------
