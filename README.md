@@ -96,7 +96,8 @@ scores from stable.
 
 ## License and credits
 
-MIT, like the original. Started as a fork of akatsuki-lazer (py-lazer-server) by cmyui and the osu!Akatsuki team.
+MIT, see [LICENSE](/LICENSE). Started as a fork of [akatsuki-lazer](https://github.com/osuAkatsuki/akatsuki-lazer)
+(py-lazer-server) by cmyui and the osu!Akatsuki team, now developed on its own.
 The rules engine uses [osu!](https://github.com/ppy/osu) by ppy (MIT).
 
-Fork maintained by [python0n](https://github.com/python0n).
+Maintained by [python0n](https://github.com/python0n).
