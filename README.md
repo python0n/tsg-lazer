@@ -53,6 +53,7 @@ TSG Lazer  --->  tsg-lazer (FastAPI)  --->  bancho.py-ex  --->  MySQL, Redis
   players and finished duels are in bancho.
 - `app/api/v2/training.py`: numbers from the replays of a player, the plan for today and practice maps, passed between
   the client and bancho.
+- Rankings of the current and past seasons of TSG!cheat and TSG!tilt come from bancho too.
 - An opponent from the server, tsgsama, can come when nobody else does. She is not a part of this repository: she plays only
   on taksiegra and for now there are no plans to publish her.
 
